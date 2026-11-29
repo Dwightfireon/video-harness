@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('vh', {
   init: () => ipcRenderer.invoke('desk:init'),
   projects: () => ipcRenderer.invoke('desk:projects'),
   draft: id => ipcRenderer.invoke('desk:draft', id),
+  adoptVideo: input => ipcRenderer.invoke('desk:adopt-video', input),
   partitions: () => ipcRenderer.invoke('partitions:load'),
   plan: input => ipcRenderer.invoke('publish:plan', input),
   submit: input => ipcRenderer.invoke('publish:submit', input),

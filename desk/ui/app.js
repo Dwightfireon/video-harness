@@ -289,6 +289,25 @@ function renderDraft() {
     const div = document.createElement('div');
     div.className = 'warn' + (/no-(video|copy)|video-stale/.test(warn.code) ? ' bad' : '');
     div.textContent = warn.text;
+    if (warn.code === 'video-stale' && draft.video && typeof window.vh?.adoptVideo === 'function') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ghost';
+      btn.style.marginLeft = '8px';
+      btn.textContent = '人工确认并登记现有成片';
+      btn.addEventListener('click', async () => {
+        if (!window.confirm('确认已检查现有成片画面与配音无误，并直接登记为当前版本基线？')) return;
+        setBusy(true);
+        try {
+          await window.vh.adoptVideo({ id: state.current, confirmed: true });
+          state.projects = await window.vh.projects();
+          await loadDraft(state.current);
+        } catch (error) {
+          toastError('登记失败：' + error.message);
+        } finally { setBusy(false); }
+      });
+      div.appendChild(btn);
+    }
     box.appendChild(div);
   }
   if (!draft.warnings.length) {

@@ -59,7 +59,7 @@ import { normalizeScriptMetadata, scriptNumberingIssue } from './lib/script-meta
 import { launchBrowser, closeLaunchedBrowsers } from './lib/browser.mjs';
 import { renderCacheState } from './lib/render-cache.mjs';
 import { repairRenderer, rendererIdentity, knownRendererReviewGate } from './lib/renderer-upgrade.mjs';
-import { renderSettings, renderBudget, diskObservation, budgetReport, sameRenderSettings, renderRequestError } from './lib/render-budget.mjs';
+import { renderSettings, renderBudget, diskObservation, budgetReport, renderTimeoutMs, sameRenderSettings, renderRequestError } from './lib/render-budget.mjs';
 import { pipelinePlan, planReport } from './lib/pipeline-plan.mjs';
 import { exportSubtitles, subtitleStatus } from './lib/subtitle-export.mjs';
 import { validAspectRatio, selectVideoFormat, enforceVideoFormat, assertVideoFormat, videoMediaFormatError } from './lib/video-format.mjs';
@@ -98,7 +98,7 @@ async function productionCommand(command, cpArgs, { cwd = process.cwd(), stdio =
   const capture = typeof onStdout === 'function';
   return new Promise(resolve => {
     const child = spawn(command, cpArgs, { cwd, stdio: capture ? ['inherit', 'pipe', 'inherit'] : stdio, detached, env });
-    let registration = null, timer, escalation, finished = false;
+    let registration = null, timer, escalation, finished = false, timedOut = false;
     if (capture) child.stdout.on('data', chunk => { try { onStdout(chunk); } catch {} });
     const stop = () => {
       try { process.kill(detached ? -child.pid : child.pid, 'SIGTERM'); } catch {}
@@ -108,15 +108,16 @@ async function productionCommand(command, cpArgs, { cwd = process.cwd(), stdio =
       if (child.pid && productionLock) registration = registerProductionChild(productionLock, child.pid, { group: detached });
       if (child.pid) productionChildren.set(child.pid, { group: detached });
     } catch (error) {
-      stop(); child.once('close', () => resolve({ status: 1, error })); return;
+      stop(); child.once('close', () => resolve({ status: 1, error, timedOut: false })); return;
     }
-    timer = setTimeout(stop, timeout);
+    timer = setTimeout(() => { timedOut = true; stop(); }, timeout);
     const done = (status, error) => {
       if (finished) return; finished = true; clearTimeout(timer); clearTimeout(escalation);
       const cleared = !registration || registration.unregister();
       if (cleared) productionChildren.delete(child.pid);
       if (productionStopping) return; // Signal handler owns shutdown; no downstream writes after cancel.
-      resolve({ status: cleared ? status : 1, error: error || (!cleared ? new Error('制作工具仍有活后代进程，保留制作锁，不能登记阶段成功') : null) });
+      const timeoutError = timedOut ? new Error(`制作工具运行超过超时上限（${Math.round(timeout / 60000)} 分钟）被终止`) : null;
+      resolve({ status: cleared ? status : 1, timedOut, error: timeoutError || error || (!cleared ? new Error('制作工具仍有活后代进程，保留制作锁，不能登记阶段成功') : null) });
     };
     child.once('error', error => done(1, error));
     child.once('close', (code, signal) => done(code ?? 1, signal ? new Error('制作工具被信号终止：' + signal) : null));
@@ -343,7 +344,7 @@ function resolveProject(explicitDir) {
 }
 const SKILL = skillDir(getArg('skill', ''));
 const SKILL_SCRIPTS = SKILL ? path.join(SKILL, 'scripts') : null;
-if (!SKILL && !['preview', 'status', 'plan', 'subtitles', 'automation', 'workflow', 'quality', 'voice-sample', 'review-status', 'content-review', 'script-review', 'performance'].includes(cmd) && !has('dry-run')) {
+if (!SKILL && !['preview', 'status', 'plan', 'subtitles', 'adopt', 'automation', 'workflow', 'quality', 'voice-sample', 'review-status', 'content-review', 'script-review', 'performance'].includes(cmd) && !has('dry-run')) {
   say('⚠ 没找到 skill 目录（默认 ~/.config/opencode/skills/article-video）——build/measure 会不可用');
 } else if (!SKILL && ['preview', 'status'].includes(cmd)) {
   say('（提示：没找到 skill 目录，与 skill 相关的检查跳过）');
@@ -1109,7 +1110,8 @@ async function cmdRender(extra = []) {
   const renderRunId = performanceRunId();
   const optimizedRenderer = fs.readFileSync(path.join(project, 'render.mjs'), 'utf8').includes('VH_RENDER_STAGE ');
   const renderEnv = { ...process.env, ...(optimizedRenderer ? { VH_RENDER_RUN_ID: renderRunId } : {}) };
-  const r = await productionCommand(process.execPath, argv, { cwd: project, env: renderEnv,
+  const renderTimeout = renderTimeoutMs(budget);
+  const r = await productionCommand(process.execPath, argv, { cwd: project, env: renderEnv, timeout: renderTimeout,
     ...(optimizedRenderer ? {
       onStdout: chunk => {
         const text = String(chunk);
@@ -1118,10 +1120,12 @@ async function cmdRender(extra = []) {
         if (renderOutput.length > 2 * 1024 * 1024) renderOutput = renderOutput.slice(-1024 * 1024);
       } } : {}) });
   ingestRendererEvents(project, renderOutput, { runId: renderRunId });
-  recordPerformance(project, { kind: 'step', stage: '渲染器（截图与编码）', elapsedMs: performance.now() - renderStart, ok: r.status === 0, exitCode: r.status, failureCode: 'renderer-failed' });
+  recordPerformance(project, { kind: 'step', stage: '渲染器（截图与编码）', elapsedMs: performance.now() - renderStart, ok: r.status === 0, exitCode: r.status, failureCode: r.timedOut ? 'renderer-timeout' : 'renderer-failed' });
   if (r.status !== 0) {
-    performanceFailure = 'renderer-failed';
-    say('\n✗ 渲染失败。常见原因与修法：');
+    performanceFailure = r.timedOut ? 'renderer-timeout' : 'renderer-failed';
+    say(r.timedOut
+      ? `\n✗ 渲染超时（已达 ${Math.round(renderTimeout / 60000)} 分钟上限被终止）。`
+      : '\n✗ 渲染失败。常见原因与修法：');
     say('  · 先看本次 renderer 输出，定位运行、资源、截图或编码阶段，不原样重跑整条管线');
     say('  · 自定义 renderer 的审核逻辑不会自动改写；已知模板在内容优先模式不等待人工清单');
     say('  · 核对当前输入和 vh plan，只补失败/失效阶段；不要盲目整片重渲或清缓存');
@@ -3339,7 +3343,28 @@ async function cmdContentReview() {
   if (has('strict') && !status.ok) process.exitCode = 1;
 }
 
+async function cmdAdopt() {
+  const project = resolveProject(getArg('dir', ''));
+  const { adoptExistingArtifacts } = await import('./lib/adopt-artifacts.mjs');
+  const confirm = has('confirm-manual');
+  const reason = getArg('reason', '人工确认现有成片无误，补签基线');
+  let result;
+  try { result = adoptExistingArtifacts(project, { confirm, reason }); }
+  catch (error) { die(error.message); }
+  if (has('json')) { console.log(JSON.stringify(result, null, 2)); return; }
+  if (result.dryRun) {
+    say('现有成片技术核验通过（尚未写入基线）：');
+    say(`  时间轴：${result.timelineDur.toFixed(2)}s`);
+    say(`  静音成片：${result.render.file}（${result.render.duration.toFixed(2)}s，${(result.render.size / 1048576).toFixed(1)} MB）`);
+    say(`  配音成片：${result.voice.file}（${result.voice.duration.toFixed(2)}s，${(result.voice.size / 1048576).toFixed(1)} MB）`);
+    say(`确认画面与音频无误后，追加 --confirm-manual 执行登记。`);
+    return;
+  }
+  say(`✓ 已按人工确认登记现有成片基线（${result.voice.file}，${result.voice.duration.toFixed(2)}s）`);
+}
+
 const commands = {
+  adopt: cmdAdopt,
   'author-check': cmdAuthorCheck,
   'visual-fast': cmdVisualFast,
   'script-pacing': cmdScriptPacing,
@@ -3379,6 +3404,7 @@ const helpUsage = {
   render: 'render [--scenes 1,2] [--all] [--hq] [--jobs 1..32]  安全增量；并发受 CPU/内存约束',
   voice: 'voice [--srt]                        混流旁白，可选字幕',
   go: 'go [--srt] [--dry-run]                 build → measure → render → voice；dry-run 只读计划',
+  adopt: 'adopt [--confirm-manual] [--reason "…"]  核验并人工认领现有 out/video.mp4 与 out/video-voice.mp4 基线（默认只读预检）',
   'publish-check': 'publish-check [--json]               只读检查发布文案必填项与占位符；失败退出非零',
   refs: 'refs [--append] [--print]           把 claims.json 登记的来源追加到简介底部（只排版，不核证链接）',
   'delivery-target': 'delivery-target [--target video|publish-package]  查看/保存交付目标（不调用模型）',

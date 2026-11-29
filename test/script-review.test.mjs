@@ -134,3 +134,32 @@ test('buildReviewPrompt 按 intel / science / opinion 三档切换审校标尺',
   assert.match(intelPrompt, /2026-11-27/);
   assert.match(intelPrompt, /官方宣传口径冒充独立第三方实测/);
 });
+
+test('runScriptReview 自动携带去 AI 味与超长字幕体检线索到 prompt 与审查报告', async t => {
+  const script = [
+    '# 测试',
+    '',
+    '## S1 · 开场',
+    '1. 值得注意的是，这项技术在底层逻辑上扮演着至关重要的角色。',
+    '2. 这不是简单的升级，而是一场范式转移。',
+    '3. 重点不在于参数大小，而在于生态赋能。',
+    '← 依赖：无',
+  ].join('\n');
+  const dir = makeProject(t, script);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'vh-review-hum-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  writeSettings({ preferredProvider: 'opencode-go', models: { 'opencode-go': 'hy4-flash-free' } }, home);
+  let capturedPrompt = '';
+  const result = await runScriptReview(dir, {
+    home,
+    env: {},
+    runner: async ({ prompt }) => {
+      capturedPrompt = prompt;
+      return JSON.stringify({ verdict: 'revise', summary: 'AI 腔过重', strengths: [], issues: [] });
+    },
+  });
+  assert.match(capturedPrompt, /humanize-hard/);
+  assert.ok(result.localChecks.humanizeHard >= 2);
+  const md = fs.readFileSync(path.join(dir, '审查-文稿.md'), 'utf8');
+  assert.match(md, /去AI味\/短字幕 Hard/);
+});

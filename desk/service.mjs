@@ -118,9 +118,9 @@ export function createPublishService({ getDraft, getCredentials, createClient, p
     return { ...result, ...classifyPublishError(result) };
   }
 
-  async function preflight(id) {
+  async function preflight(id, options = {}) {
     if (!transaction?.preflight) return { ok: false, reason: 'guard-missing', message: '投稿事务保护未配置' };
-    try { return await transaction.preflight({ credential: credentials(), draft: await getDraft(id), input: { id } }); }
+    try { return await transaction.preflight({ credential: credentials(), draft: await getDraft(id), input: { id, ...options } }); }
     catch (error) { return { ok: false, reason: 'preflight', message: error.message }; }
   }
 

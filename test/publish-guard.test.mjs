@@ -77,8 +77,16 @@ test('同一支成片已经发过时阻断重复', t => {
   assert.equal(result.ok, false);
   assert.equal(result.reason, 'duplicate');
   assert.equal(result.bvid, 'BV1xx');
-  // 换了一支片子不受影响
+  // 换了一支片子不受影响（手动投稿默认按成片指纹去重）
   assert.equal(checkBeforePublish(root, { project: 'p', fingerprint: 'other' }).ok, true);
+  // 开启项目级防重（自动排程）时，即使重渲换了成片指纹也必须阻断，防止同一项目被自动发两次
+  const blockedByProject = checkBeforePublish(root, { project: 'p', fingerprint: 'other', blockSameProject: true });
+  assert.equal(blockedByProject.ok, false);
+  assert.equal(blockedByProject.reason, 'duplicate');
+  assert.equal(blockedByProject.duplicateBy, 'project');
+  assert.equal(blockedByProject.bvid, 'BV1xx');
+  // 其他项目不受影响
+  assert.equal(checkBeforePublish(root, { project: 'other-proj', fingerprint: 'other', blockSameProject: true }).ok, true);
 });
 
 test('上次结果未知时要求人工核对，30 分钟后仍然阻断', t => {

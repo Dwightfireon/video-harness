@@ -33,17 +33,17 @@ export function createPublishTransaction({ root, home = process.env.HOME } = {})
     return { fingerprint, fingerprints: [fingerprint, legacyVideoFingerprint(draft.video.path)] };
   }
 
-  function gate(store, id, media) {
+  function gate(store, id, media, { blockSameProject = false } = {}) {
     // Old repository-wide logs had no account identity. Keep their restrictions
     // conservatively; don't mutate/migrate user journals or silently ignore them.
-    const legacy = checkBeforePublish(root, { project: id, ...media });
-    return legacy.ok ? checkBeforePublish(store, { project: id, ...media }) : legacy;
+    const legacy = checkBeforePublish(root, { project: id, ...media, blockSameProject });
+    return legacy.ok ? checkBeforePublish(store, { project: id, ...media, blockSameProject }) : legacy;
   }
 
   async function preflight({ credential, draft, input }) {
     try {
       const store = location(credential), media = await identity(draft);
-      return { ...gate(store, input.id, media), cooldownMs: DEFAULT_COOLDOWN_MS,
+      return { ...gate(store, input.id, media, { blockSameProject: input?.blockSameProject === true }), cooldownMs: DEFAULT_COOLDOWN_MS,
         recent: journalSummary(store, input.id) };
     } catch (error) { return { ok: false, reason: 'state', message: error.message, recent: [] }; }
   }
@@ -53,7 +53,7 @@ export function createPublishTransaction({ root, home = process.env.HOME } = {})
   function status({ credential, draft, input }) {
     try {
       const fingerprints = [draft?.video?.fingerprint, draft?.video?.path ? legacyVideoFingerprint(draft.video.path) : null].filter(Boolean);
-      return gate(location(credential), input.id, { fingerprint: fingerprints[0], fingerprints });
+      return gate(location(credential), input.id, { fingerprint: fingerprints[0], fingerprints }, { blockSameProject: input?.blockSameProject === true });
     } catch (error) { return { ok: false, reason: 'state', message: error.message }; }
   }
 
@@ -66,7 +66,7 @@ export function createPublishTransaction({ root, home = process.env.HOME } = {})
       catch {
         return denied('此账号已有投稿正在执行，或投稿锁未完整关闭。活进程不会被接管；若进程已退出仍受阻，请保留状态目录，人工检查锁和稿件，勿直接重发。', 'locked');
       }
-      const media = await identity(draft), checked = gate(store, input.id, media);
+      const media = await identity(draft), checked = gate(store, input.id, media, { blockSameProject: input?.blockSameProject === true });
       if (!checked.ok) return denied(checked.message, checked.reason);
       attemptId = randomUUID();
       // Durable BEFORE any upload/request. A crash from here on is unresolved,

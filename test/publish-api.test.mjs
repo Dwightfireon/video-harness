@@ -238,6 +238,64 @@ test('排程遗留 running 时：手动投稿成功或账号日志已有 submitt
   assert.equal(reconciled.enabled, false);
 });
 
+test('自动排程：未完成/中断项目不抢发，已发项目即使重渲换指纹也不重复发', async t => {
+  const { root, home } = tmp(t);
+  writeCredential(home, complete);
+  const projDir = path.join(root, 'projects/demo');
+  fs.mkdirSync(path.join(projDir, 'out'), { recursive: true });
+  fs.writeFileSync(path.join(projDir, 'PROJECT.json'), '{"deliveryTarget":"publish-package"}');
+  const videoFile = path.join(projDir, 'demo-video.mp4');
+  fs.writeFileSync(videoFile, 'render-v1-bytes');
+  const taskFile = path.join(projDir, 'out/.vh-task.json');
+
+  let capturedSchedulerOpts = null;
+  const api = createPublishApi({
+    root,
+    home,
+    schedulerFactory: opts => {
+      capturedSchedulerOpts = opts;
+      return { view: () => ({}), save: () => ({}), pause: () => {}, reconcileAccount: () => true, reconcileSubmitted: () => false, tick: async () => ({}), start: () => {}, stop: () => {} };
+    },
+    getDraft: async id => ({
+      id,
+      dir: path.join(root, 'projects', id),
+      fields: { title: '测试标题', desc: '简介', tags: 'AI,科普' },
+      copy: { title: '测试标题', desc: '简介', tags: ['AI', '科普'] },
+      publish: { ok: true },
+      coverWanted: true,
+      cover: { ok: true, file: 'cover.png', path: videoFile, bytes: 15 },
+      video: { file: 'demo-video.mp4', path: videoFile, bytes: fs.statSync(videoFile).size, duration: 30 },
+      warnings: [],
+      blockers: [],
+    }),
+    createClient: () => ({
+      partitions: async () => ({ live: true, taxonomy: 'legacy-tid', list: [{ id: 231, name: '计算机技术', parent: '科技' }] }),
+      uploadVideo: async () => ({ filename: 'upos_123', chunks: 1 }),
+      buildPayload: p => p,
+      submit: async () => ({ aid: 1, bvid: 'BV1first1111' }),
+    }),
+  });
+
+  // 1) 任务中断（等待 autopilot 续跑）时，自动排程不能把旧成片当成待发候选
+  fs.writeFileSync(taskFile, JSON.stringify({ id: 't1', status: 'interrupted', pid: 0, finishedAt: Date.now() }));
+  assert.equal(await capturedSchedulerOpts.getCandidate('demo'), null);
+
+  // 2) 任务完成后可被选中并投稿
+  fs.writeFileSync(taskFile, JSON.stringify({ id: 't1', status: 'completed', pid: 0, finishedAt: Date.now(), delivered: true }));
+  const cand1 = await capturedSchedulerOpts.getCandidate('demo');
+  assert.ok(cand1 && cand1.publication.eligible);
+  const sub = await api.submit({
+    id: 'demo', title: '测试标题', desc: '简介', tags: 'AI,科普',
+    copyright: 1, tid: 231, partitionTaxonomy: 'legacy-tid', cover: false, confirmed: true,
+  });
+  assert.equal(sub.ok, true, sub.message);
+
+  // 3) 模拟项目续跑/重渲生成了新 MP4（字节和 SHA-256 都变了）：自动排程仍必须跳过，禁止二次投稿
+  fs.writeFileSync(videoFile, 'render-v2-different-bytes');
+  const cand2 = await capturedSchedulerOpts.getCandidate('demo');
+  assert.equal(cand2, null);
+});
+
 test('HTTP：没有默认项目时仍可检查投稿信息、读取批量状态', async t => {
   const { root, home } = tmp(t);
   const { startServer } = await import('../lib/server.mjs');

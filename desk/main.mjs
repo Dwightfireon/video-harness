@@ -85,6 +85,14 @@ function registerIpc() {
     return { ...draft, coverThumb: thumb, coverInfo: info, coverNotes };
   });
 
+  ipcMain.handle('desk:adopt-video', async (_e, { id, confirmed, reason } = {}) => {
+    if (confirmed !== true) throw new Error('需要在界面上人工确认后才能登记现有成片');
+    const draft = await readDraft(id);
+    const { adoptExistingArtifacts } = await import('../lib/adopt-artifacts.mjs');
+    adoptExistingArtifacts(draft.dir, { confirm: true, reason: reason || '工作台人工确认现有成片无误，补签基线' });
+    return readDraft(id);
+  });
+
   ipcMain.handle('auth:qr', async () => {
     loginSession?.stop?.();
     // 扫码成功后顺手补设备标识，否则投稿接口常被风控拦成 HTML 403。

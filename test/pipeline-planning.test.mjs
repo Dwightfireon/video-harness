@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { renderSettings, renderBudget, diskObservation, sameRenderSettings } from '../lib/render-budget.mjs';
+import { renderSettings, renderBudget, diskObservation, renderTimeoutMs, sameRenderSettings } from '../lib/render-budget.mjs';
 import { subtitleData, subtitleStatus, exportSubtitles, srtText } from '../lib/subtitle-export.mjs';
 import { pipelinePlan, timingObservation } from '../lib/pipeline-plan.mjs';
 import { currentArtifactInputs, createArtifactRecord, mediaFingerprint } from '../lib/artifact-status.mjs';
@@ -50,6 +50,9 @@ test('资源预算：空间不足硬拦；估算/未知不冒充实测保证，�
   let target;
   const disk = diskObservation(dir, where => { target = where; return { bavail: 10, bsize: 1024 }; });
   assert.equal(target, dir); assert.equal(disk.freeBytes, 10240);
+  assert.equal(renderTimeoutMs({ frames: 3000 }), 20 * 60 * 1000);
+  assert.equal(renderTimeoutMs({ frames: 38754 }), 10 * 60 * 1000 + 38754 * 120);
+  assert.equal(renderTimeoutMs({ frames: 200000 }), 4 * 60 * 60 * 1000);
 });
 test('字幕导出：纯数据解析、转义/旧格式兼容；表达式与注释示例不执行', () => {
   const legacy = `const SUBS = [{s:0.1,e:1.2,t:'有一个 ] 和 \\'引号\\''}];`;
