@@ -154,6 +154,37 @@ test('running source mutation blocks receipt success', async t => {
   assert.equal(productionQualityStatus(f.dir, pre).ok, false);
 });
 
+test('each quality observation scans assets once and the closing boundary detects a same-size edit', async t => {
+  const f = fixture(t);
+  fs.mkdirSync(f.p('assets'));
+  fs.writeFileSync(f.p('assets/a.bin'), 'abcd');
+  const asset = fs.realpathSync(f.p('assets/a.bin')), open = fs.openSync;
+  let reads = 0;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (file === asset && args[0] !== 'w') reads++;
+    return open(file, ...args);
+  });
+  assert.equal((await productionQuality(f.dir, { ...pre, checkers: good() })).ok, true);
+  assert.equal(reads, 2);
+  reads = 0;
+  assert.equal(productionQualityStatus(f.dir, pre).ok, true);
+  assert.equal(reads, 1);
+
+  reads = 0;
+  const checkers = good();
+  checkers.contrast = () => {
+    const { atime, mtime } = fs.statSync(asset);
+    fs.writeFileSync(asset, 'wxyz');
+    fs.utimesSync(asset, atime, mtime);
+    return { ok: true, sampled: 2 };
+  };
+  const result = await productionQuality(f.dir, { ...pre, checkers });
+  assert.equal(check(result, 'assets').ok, true);
+  assert.equal(check(result, 'stable').ok, false);
+  assert.equal(result.ok, false);
+  assert.equal(reads, 2);
+});
+
 test('source edits and invalidated build baseline cannot reuse pre-render receipt', async t => {
   const f = fixture(t); await productionQuality(f.dir, { ...pre, checkers: good() });
   fs.appendFileSync(f.p('scene.html'), '<!-- edited -->');

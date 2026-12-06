@@ -30,7 +30,7 @@ const MAX_CHUNK_BYTES = 16 * 1024 * 1024;
 const MIN_CHUNK_BYTES = 256 * 1024;
 
 export class BiliError extends Error {
-  constructor(message, { code = null, step = '', payload = null, httpStatus = null, outcome = null } = {}) {
+  constructor(message, { code = null, step = '', payload = null, httpStatus = null, outcome = null, upstream = false } = {}) {
     super(message);
     this.name = 'BiliError';
     this.code = code;
@@ -38,6 +38,7 @@ export class BiliError extends Error {
     this.payload = payload;
     this.httpStatus = httpStatus;
     this.outcome = outcome;
+    this.upstream = upstream;
   }
 }
 
@@ -166,13 +167,18 @@ export function createBiliClient({ cookies = {}, fetch: fetchImpl = globalThis.f
     }
     if (!response.ok) {
       // 风控拦截时 B 站返回的是整页 HTML，直接塞进消息会变成一屏乱码。
+      // 但「返回 HTML」≠「被限流」：5xx 是服务端故障，也可能是网关拦了请求。
+      // 这两件事的处置相反（等十分钟 vs 是平台侧问题，跟你发得多不多无关），
+      // 所以文案里不能写「请求过快或风控」——分类器会把这句话当成平台的原话。
       const html = /^\s*</.test(text);
       const message = html
-        ? '服务端返回了拦截页（可能是登录过期、请求过快或风控），不是接口数据'
+        ? `服务端返回了拦截页（HTML 页面而不是接口数据，HTTP ${response.status}）`
         : (json?.message || json?.error || text.slice(0, 200));
+      const upstream = Number(response.status) >= 500;
       throw new BiliError(`${step || 'request'} 失败：HTTP ${response.status} ${message}`, {
         code: json?.code ?? response.status, step, payload: json, httpStatus: response.status,
         outcome: tolerateHttpError ? 'unknown' : null,
+        upstream,
       });
     }
     if (tolerateHttpError && (json?.code !== 0 || (!json?.data?.bvid && !json?.data?.aid))) {

@@ -595,12 +595,41 @@ function paintSummary() {
     }
     // 顶部只留结论：缺项已经高亮在输入框上、底部栏也写着「还差什么」。
     const blocking = (plan?.problems || []).filter(text => !/分区|标题|标签/.test(text));
+    const hasStaleVideo = (plan?.warnings || []).some(w => w.code === 'video-stale') && Boolean(plan?.video);
     for (const problem of blocking) {
-      issues.insertAdjacentHTML('beforeend', `<div class="pub-block bad">✗ ${esc(problem)}</div>`);
+      const boxEl = document.createElement('div');
+      boxEl.className = 'pub-block bad';
+      boxEl.textContent = '✗ ' + problem;
+      if (hasStaleVideo && problem.includes('成片与当前时间轴不一致')) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px';
+        const adoptBtn = document.createElement('button');
+        adoptBtn.type = 'button';
+        adoptBtn.className = 'pub-btn';
+        adoptBtn.textContent = '人工确认并登记现有成片';
+        adoptBtn.onclick = async () => {
+          if (!P.current || P.busy) return;
+          if (!confirm('确认已检查现有成片的画面与配音无误，并直接登记为当前版本基线？')) return;
+          adoptBtn.disabled = true;
+          try {
+            await call('/adopt', { method: 'POST', body: { id: P.current, confirmed: true } });
+            draftCache.clear();
+            await loadDraft(P.current);
+            setNotice('✓ 已按人工确认登记现有成片基线，可重新核对并投稿。', 'ok');
+          } catch (err) {
+            setNotice('登记失败：' + err.message, 'bad');
+          } finally { adoptBtn.disabled = false; }
+        };
+        row.appendChild(adoptBtn);
+        boxEl.appendChild(row);
+      }
+      issues.appendChild(boxEl);
     }
     /* 提醒分两级：
      *   硬问题（成片过期、封面不可用）单独红/黄块，并直接给出下一步按钮/命令；
+     *   已在上方红框展示过的阻断文案不再重复渲染第二遍黄框；
      *   审阅与文案版本的说明并成一行灰字——它们每次都在，单独占三行会淹掉真正要说的事。 */
+    const blockingSet = new Set(blocking);
     const hard = [], soft = [];
     let coverAction = null;
     for (const warn of plan?.warnings || []) {
@@ -608,7 +637,7 @@ function paintSummary() {
       if (P.coverWanted === false && ['no-cover', 'cover-issue'].includes(code)) continue;
       const text = String(warn.text || '').replace(/ENOENT[^；]*?open\s+'?[^'\n]+'?/g, '（文件不存在）');
       if (['video-stale', 'no-video', 'no-cover', 'cover-issue'].includes(code)) {
-        hard.push(text);
+        if (!blockingSet.has(text)) hard.push(text);
         if (code === 'no-cover' || code === 'cover-issue') coverAction = text;
       } else if (!code.startsWith('review-') && !/review|审阅|历史文案尚未关联脚本版本/.test(text)) {
         soft.push(text);
@@ -968,6 +997,11 @@ function describeFailure(payload) {
   if (kind === 'rate') {
     const wait = Math.round((payload.waitMs || 600000) / 60000);
     return `B 站要求放慢提交频率（${message}）\n\n没有稿件被创建。保守等待约 ${wait} 分钟后可以再点提交；期间不要在批量里换别的视频接着发，风控是按账号算的。`;
+  }
+  /* 上游 5xx 必须和「你发太快了」分开说：
+   * 前者是平台侧问题，不需要冷却，也不该让你怀疑自己刷得太凶。 */
+  if (kind === 'upstream') {
+    return `平台侧服务异常（${message}）\n\n没有创建任何稿件。这不是因为你的账号被限流，也不占用提交次数：过一会儿直接重试即可。若连续几次都这样，隔几小时再试。`;
   }
   if (kind === 'risk') return `账号被风控拦截。\n\n${message}\n\n先到 B 站创作中心确认账号状态与登录态，不建议反复重试。`;
   if (kind === 'auth') return `登录态无效或已过期。\n\n${message}\n\n点右上角重新扫码登录后再提交。`;

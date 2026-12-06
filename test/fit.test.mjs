@@ -25,6 +25,24 @@ test('相邻行浮点舍入一致；有意叠放必须显式命名', () => {
   assert.equal(textOverlaps([a, { ...a, overlapGroup: 'other' }]).length, 1);
 });
 
+test('同元素正常换行（CJK 衬线字体 ascent+descent 超出行高）不误报；过小行高与跨元素重叠仍必报', () => {
+  // Songti SC 112px at line-height: 1.1 → line0 y=389 h=157, line1 y=512 (stride=123 >= 112*0.85)
+  assert.equal(textOverlaps([
+    { x: 307, y: 389, w: 1300, h: 157, owner: 'body/0/12/5', size: 112, text: '信息→数据→链路→节点→网络' },
+    { x: 795, y: 512, w: 330, h: 157, owner: 'body/0/12/5', size: 112, text: '信息→数据→链路→节点→网络' },
+  ]).length, 0);
+  // Crushed line-height (stride=60 < 112*0.85) MUST still report
+  assert.equal(textOverlaps([
+    { x: 307, y: 389, w: 1300, h: 157, owner: 'body/0/12/5', size: 112, text: '压扁行高' },
+    { x: 307, y: 449, w: 1300, h: 157, owner: 'body/0/12/5', size: 112, text: '压扁行高' },
+  ]).length, 1);
+  // Different elements (title line1 covering sub) MUST still report
+  assert.equal(textOverlaps([
+    { x: 795, y: 512, w: 330, h: 157, owner: 'body/0/12/5', size: 112, text: '信息→数据→链路→节点→网络' },
+    { x: 403, y: 605, w: 1114, h: 40, owner: 'body/0/12/6', size: 26, text: '服务提供能力，资源是被访问的内容。' },
+  ]).length, 1);
+});
+
 test('同帧不同场转场层不互报；安全区和组件碰撞共享结构化结果', () => {
   const a = { x: 100, y: 100, w: 200, h: 60 };
   assert.equal(textOverlaps([{ ...a, scene: 1 }, { ...a, scene: 2 }]).length, 0);

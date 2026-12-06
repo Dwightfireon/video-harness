@@ -59,4 +59,12 @@ dbg-tmp.mjs
 .vh-trash/
 
 # Debug scripts
-dbg-*-tmp.mjs
+dbg-*.mjs
+dbg-*.py
+
+# 内部调研与工作笔记：不进仓库，只保留代码
+research/
+docs/历史记录/
+docs/agent-text-ablation-*.md
+docs/script-craft-*.md
+scripts/agent-text-eval/

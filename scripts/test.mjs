@@ -38,8 +38,14 @@ export function testFiles(root = ROOT) {
     .map(name => path.join(root, 'test', name));
 }
 
+/* 默认并发：≥8 核用 4（10 核机器实测 333s→223s，通过/失败集合不变），否则保持保守的 2。
+ * 仍不按 CPU 总数取值：许多套件会启动 Chromium/ffmpeg 进程树。可用 VH_TEST_CONCURRENCY 覆盖。 */
+export function defaultConcurrency(cpus = os.availableParallelism?.() ?? os.cpus().length) {
+  return cpus >= 8 ? 4 : 2;
+}
+
 export function runTests({ files = testFiles(), base = os.tmpdir(), stdio = 'inherit', env = process.env, onRoot,
-  concurrency = Number(env.VH_TEST_CONCURRENCY || 2) } = {}) {
+  concurrency = Number(env.VH_TEST_CONCURRENCY || defaultConcurrency()) } = {}) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) throw new Error('VH_TEST_CONCURRENCY 必须为 1–16 的整数');
   const root = createTestRoot(base);
   onRoot?.(root);

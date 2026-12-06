@@ -163,3 +163,35 @@ test('runScriptReview 自动携带去 AI 味与超长字幕体检线索到 promp
   const md = fs.readFileSync(path.join(dir, '审查-文稿.md'), 'utf8');
   assert.match(md, /去AI味\/短字幕 Hard/);
 });
+
+test('extractBlindNarration 剥离标题与依赖，且本地 humanize Hard 硬伤不会被轻量模型误放行 pass', async t => {
+  const script = [
+    '# 测试盲听与兜底',
+    '',
+    '## S1 · 反方最有力的顾虑',
+    '1. 今年十一月，一句『代码已被解决』刷屏。',
+    '2. 写到这儿，我得把话往回说一句，这些活模型没接走，大项目接不住，值钱的部分挪了位置。',
+    '← 依赖：无',
+    '',
+    '## 术语',
+    '- 测试术语：内部记录不应进入盲听流。',
+  ].join('\n');
+  const dir = makeProject(t, script);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'vh-review-blind-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  writeSettings({ preferredProvider: 'opencode-go', models: { 'opencode-go': 'hy4-flash-free' } }, home);
+  let capturedPrompt = '';
+  const result = await runScriptReview(dir, {
+    home,
+    env: {},
+    runner: async ({ prompt }) => {
+      capturedPrompt = prompt;
+      return JSON.stringify({ verdict: 'pass', summary: '放水通过', strengths: [], issues: [] });
+    },
+  });
+  assert.match(capturedPrompt, /陌生观众纯旁白盲听流/);
+  const blindBlock = capturedPrompt.split('【本地确定性体检线索')[0];
+  assert.doesNotMatch(blindBlock, /内部记录不应进入盲听流/);
+  assert.equal(result.review.verdict, 'revise');
+  assert.ok(result.review.issues.some(i => i.severity === 'high'));
+});

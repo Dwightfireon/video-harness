@@ -4,10 +4,36 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { measureLayout, report } from '../lib/layout-measured.mjs';
+import { layoutTimes, textOverlaps } from '../lib/layout-geometry.mjs';
 
 let chromium;
 try { ({ chromium } = await import('playwright')); } catch {}
 const SKIP = chromium ? false : '没有 playwright';
+
+test('large layout sweep keeps the original order and direction of equal-area hits', () => {
+  const box = (id, x, y) => ({ id, x, y, w: 30, h: 20 });
+  const hits = textOverlaps([
+    box('first', 0, 55), box('second', 50, 15), box('third', 0, 50), box('fourth', 50, 10),
+    box('exact vertical threshold', 0, 67),
+    ...Array.from({ length: 70 }, (_, i) => box('spacer-' + i, 0, 100 + i * 30)),
+  ]);
+  assert.deepEqual(hits.map(({ p, q, ox, oy }) => [p.id, q.id, ox, oy]), [
+    ['first', 'third', 30, 15], ['second', 'fourth', 30, 15],
+  ]);
+});
+
+test('indexed cue edges retain strict boundaries, deduplication and overlapping scene coverage', () => {
+  const ranges = [[3, 5], [1, 4], [2, 3]];
+  const cues = [{ s: 3.55, e: 4.2 }, { s: 2.95, e: 3.4 }, { s: 3.55, e: 4.2 }];
+  const base = layoutTimes(ranges);
+  const actual = layoutTimes(ranges, cues);
+  for (const [i, [a, b]] of ranges.entries()) {
+    const times = base.filter(probe => probe.scene === i + 1).map(probe => probe.t);
+    for (const t of [2.9, 3.35, 3.5, 3.6, 4.15]) if (t > a && t < b) times.push(t);
+    assert.deepEqual(actual.filter(probe => probe.scene === i + 1).map(probe => probe.t),
+      [...new Set(times)].sort((x, y) => x - y));
+  }
+});
 
 function project(t, sceneBody) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vh-layout-m-'));

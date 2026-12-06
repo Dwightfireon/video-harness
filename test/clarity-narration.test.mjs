@@ -123,3 +123,36 @@ test('新闻解说的能力/份额/法律边界也属于候选判断，空关键
   const res = analyze(project(t, ['它没证明模型能独立量产。', '请求量比较不等于市场份额。', '顾问意见不等于判决。']));
   assert.equal(res.keyClaims.length, 3);
 });
+
+test('带中文身份同位语的真实人名/机构名/框架名自然放行，后文简称回指不误报，裸甩未解释缩写仍拦截', t => {
+  const passRes = analyze(project(t, [
+    '开源老兵 Simon Willison 在播客主持人 Lenny 的节目里聊到这件事。',
+    'Simon 回顾说，独立评测机构 METR 与开源修补集 SWE-bench 也测过同类场景。',
+    '另一份 CABRA 实验对比了不同规模的代码库。',
+  ]));
+  assert.deepEqual(passRes.fail, []);
+
+  const failRes = analyze(project(t, [
+    '训练阶段直接叠上 RLVR，再配合 MFU 监控。',
+  ]));
+  assert.ok(failRes.fail.some(x => x.includes('RLVR')));
+  assert.ok(failRes.fail.some(x => x.includes('MFU')));
+});
+
+test('日常常识词与「英文叫/既可以表示」自然放行，英文例句不拆错，专业缩写不放宽', t => {
+  const passRes = analyze(project(t, [
+    '这就是自然语言处理，英文叫 Natural Language Processing。',
+    '今天的 ChatGPT 和 iPhone 手机上都能见到它，安装包大约 6GB。',
+    '英语中的 bank，既可以表示银行，也可以表示河岸。',
+    '比如一句英语例句 She is playing the guitar，机器要看上下文理解。',
+    '渐近的意思是，只谈尺寸变大以后的趋势，不谈眼下数值。',
+    '麻省理工学院的密码学家 Vinod Vaikuntanathan 说得最清楚。',
+  ], { unknown: '渐近' }));
+  assert.deepEqual(passRes.fail, []);
+
+  const failRes = analyze(project(t, [
+    '这台 iPhone 上跑的是未解释的 RLVR 算法。',
+  ]));
+  assert.equal(failRes.fail.some(x => x.includes('iPhone')), false);
+  assert.ok(failRes.fail.some(x => x.includes('RLVR')));
+});

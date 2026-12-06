@@ -133,9 +133,10 @@ async function load(refresh = false) {
 
 function modelOptions(p) {
   const option = (m, text = m) => `<option value="${esc(m)}"${m === p.model ? ' selected' : ''}>${esc(text)}</option>`;
-  if (!p.catalog) return p.models.map(m => option(m)).join('');
+  if (!p.catalog && !p.catalogProvider) return p.models.map(m => option(m)).join('');
   const free = new Set(p.freeModels || []);
-  const group = p.name === 'opencode-go' ? 'OpenCode Go 套餐 · 免费' : 'OpenCode Zen · 免费';
+  const group = p.name === 'opencode-go' ? 'OpenCode Go 套餐 · 免费'
+    : p.name === 'opencode' ? 'OpenCode Zen · 免费' : `${p.label} · 免费`;
   const missing = p.catalog.currentMissing ? `<option value="" selected disabled>${esc(p.model)}（旧选择，请重新选）</option>` : '';
   const placeholder = !missing && !p.model ? '<option value="" selected disabled>请选择模型</option>' : '';
   return missing + placeholder +
@@ -184,9 +185,9 @@ function render() {
           </select>
         </div>
         <button data-use="${esc(p.name)}" class="${p.selected ? '' : 'primary'}">${p.selected ? '应用设置' : '使用此渠道'}</button>
-        ${p.catalog ? '<button type="button" data-refresh-models>刷新模型</button>' : ''}
+        ${p.catalogProvider ? '<button type="button" data-refresh-models>刷新模型</button>' : ''}
       </div>
-      ${p.catalog ? `<p class="note">${state.catalogErrors?.[p.name] ? '刷新失败。' : ''}${p.catalog.at ? `${p.catalog.stale ? '目录缓存已过期 · ' : ''}上次更新：${esc(fmtTime(p.catalog.at))}。` : '尚未取得官方目录。'}目录不保证当前账号、地区或额度可用。${p.name === 'opencode' ? 'Zen 仅用于 OpenCode 执行器。' : ''}</p>` : ''}
+      ${p.catalogProvider ? `<p class="note">${state.catalogErrors?.[p.name] ? '刷新未完成：' + esc(state.catalogErrors[p.name]) + '。' : ''}${p.catalog?.at ? `${p.catalog.reason === 'key-changed' ? '密钥已更换，模型清单还是上一个账号的 · ' : p.catalog.stale ? '目录缓存已过期 · ' : ''}上次更新：${esc(fmtTime(p.catalog.at))}。` : '尚未取得官方目录。'}目录不保证当前账号、地区或额度可用。${p.name === 'opencode' ? 'Zen 仅用于 OpenCode 执行器。' : ''}</p>` : ''}
       <div class="row">
         <div style="flex:1;min-width:0">
           <label>接口地址（留空用默认）</label>
@@ -199,14 +200,14 @@ function render() {
   for (const b of document.querySelectorAll('[data-use]')) {
     b.onclick = () => {
       const item = state.providers.find(p => p.name === b.dataset.use);
-      if (!item?.catalog) return select(b.dataset.use);
+      if (!item?.catalog && !item?.catalogProvider) return select(b.dataset.use);
       const choice = [...document.querySelectorAll('[data-model]')].find(s => s.dataset.model === b.dataset.use)?.value;
       if (!choice) { say('请先选一个模型。', 'warn'); return; }
       return select(b.dataset.use, choice);
     };
   }
   for (const s of document.querySelectorAll('[data-model]')) {
-    if (!state.providers.find(p => p.name === s.dataset.model)?.catalog) s.onchange = () => select(s.dataset.model, s.value);
+    if (!state.providers.find(p => p.name === s.dataset.model)?.catalogProvider) s.onchange = () => select(s.dataset.model, s.value);
   }
   for (const b of document.querySelectorAll('[data-refresh-models]')) b.onclick = async () => {
     b.disabled = true;

@@ -647,47 +647,117 @@ function subtitleBreaker(maxW) {
       return n;
     };
     const STRONG = /[。！？；]/, WEAK = /[，、：,;]/;
-    const NO_START = /^[，。、；：！？,.;:!?）】」』"'”’]/;
+    const NO_START = /^[，。、；：！？,.;:!?）】」』"'”’》〉…]/;
+    const NO_END = /[（(【「『“‘《〈]$/;
+    const AVOID_BEFORE_PARTICLE = /^[的了着过地得吗呢吧啊呀嘛们]/;
+    const AVOID_AFTER_PREFIX = /^[不没最更很太每各这那第约近超非未再还也都只]$/;
+    const CLAUSE_STARTER_2 = /^(?:为什|为啥|但是|不过|然而|因为|所以|如果|只要|虽然|尽管|而且|并且|或者|以及|可以|能够|需要|应该|必须|就会|就能|才能|不仅|而是|还是|甚至|其实|已经|正在|直接|用来|通过|根据|按照|关于|对于|相比|如何|怎么|什么|没有|不是|不会|不能|无法|于是|从而|同时|否则|除非|哪怕|无论|不管)/;
+    const CLAUSE_STARTER_1 = /^[但而却就才把被在从让比给用和或与及向对为能会要将并]/;
+    const NUM_UNIT_NEXT = /^[个台块条家人次张份亿美元年月天秒分场层道步页行倍成款档项种位名]/;
     const str = String(text).replace(/\s+/g, ' ').trim();
-    if (vw(str) <= budget) return [str];
-    const units = [];
-    for (const m of str.matchAll(/[A-Za-z0-9][A-Za-z0-9.\-/%]*|\s+|./gu)) units.push(m[0]);
-    const lines = [];
-    let cur = '';
-    const flush = (cutAt) => {
-      let line = cur.slice(0, cutAt), rest = cur.slice(cutAt);
-      while (rest && NO_START.test(rest[0])) { line += rest[0]; rest = rest.slice(1); }
-      if (line.trim()) lines.push(line.trim());
-      cur = rest;
-    };
-    for (const u of units) {
-      if (vw(u) > budget) {
-        if (cur.trim()) flush(cur.length);
-        let rest = u;
-        while (vw(rest) > budget) {
-          let k = 1;
-          while (k < rest.length && vw(rest.slice(0, k + 1)) <= budget) k++;
-          lines.push(rest.slice(0, k)); rest = rest.slice(k);
-        }
-        cur = rest; continue;
+    if (!str) return [];
+    const totalW = vw(str);
+    if (totalW <= budget) return [str];
+    const rawUnits = [];
+    for (const m of str.matchAll(/[¥$€£]?\d[\d.,:/%\-]*[A-Za-z%℃‰]*|[A-Za-z][A-Za-z0-9._+\-/%]*|——|\s+|./gu)) {
+      const u = m[0];
+      if (vw(u) <= budget) { rawUnits.push(u); continue; }
+      let rest = u;
+      while (vw(rest) > budget) {
+        let k = 1;
+        while (k < rest.length && vw(rest.slice(0, k + 1)) <= budget) k++;
+        rawUnits.push(rest.slice(0, k));
+        rest = rest.slice(k);
       }
-      if (vw(cur + u) <= budget) { cur += u; continue; }
-      let cut = cur.length;
-      const pickLast = (re) => { for (let k = cur.length - 1; k >= 1; k--) if (re.test(cur[k])) return k + 1; return -1; };
-      const minCut = Math.max(2, Math.floor(cur.length / 3));
-      const c1 = pickLast(STRONG); if (c1 >= minCut) cut = c1;
-      if (cut === cur.length) { const c2 = pickLast(WEAK); if (c2 >= minCut) cut = c2; }
-      if (cut === cur.length) { const sp = cur.lastIndexOf(' '); if (sp >= minCut) cut = sp + 1; }
-      if (cut === cur.length && /^[A-Za-z0-9]/.test(u)) {
-        const w = cur.match(/[A-Za-z0-9][A-Za-z0-9.\-/%]*$/);
-        if (w && cut - w[0].length > 0) cut -= w[0].length;
-      }
-      if (cut <= 0) cut = cur.length;
-      flush(cut);
-      cur += u;
+      if (rest) rawUnits.push(rest);
     }
-    if (cur.trim()) {
-      lines.push(cur.trim());
+    const n = rawUnits.length;
+    const widths = rawUnits.map(vw);
+    const isSpace = rawUnits.map(u => /^\s+$/.test(u));
+    const prefix = new Float64Array(n + 1);
+    for (let i = 0; i < n; i++) prefix[i + 1] = prefix[i] + widths[i];
+    const estLines = Math.max(2, Math.ceil(totalW / budget));
+    const idealW = Math.min(budget, totalW / estLines);
+    const breakPenalty = (prevIdx, nextIdx) => {
+      const prev = rawUnits[prevIdx], next = rawUnits[nextIdx];
+      if (prev === '——') return -125;
+      const lastCh = prev[prev.length - 1];
+      if (STRONG.test(lastCh)) return -140;
+      if (WEAK.test(lastCh)) return -110;
+      if (isSpace[prevIdx] || isSpace[nextIdx]) return -35;
+      let score = 0;
+      const next2 = next + (nextIdx + 1 < n ? rawUnits[nextIdx + 1] : '');
+      if (CLAUSE_STARTER_2.test(next2)) score -= 42;
+      else if (CLAUSE_STARTER_1.test(next)) score -= 18;
+      if (AVOID_BEFORE_PARTICLE.test(next)) score += 95;
+      if (AVOID_AFTER_PREFIX.test(prev)) score += 45;
+      if (/\d$/.test(prev) && NUM_UNIT_NEXT.test(next)) score += 65;
+      return score;
+    };
+    const INF = 1e15;
+    const dpLines = new Int32Array(n + 1).fill(1e9);
+    const dpCost = new Float64Array(n + 1).fill(INF);
+    const dpNext = new Int32Array(n + 1).fill(n);
+    dpLines[n] = 0;
+    dpCost[n] = 0;
+    for (let i = n - 1; i >= 0; i--) {
+      if (isSpace[i]) {
+        dpLines[i] = dpLines[i + 1]; dpCost[i] = dpCost[i + 1]; dpNext[i] = dpNext[i + 1];
+        continue;
+      }
+      let bestLines = 1e9, bestCost = INF, bestJ = i + 1;
+      for (let j = i + 1; j <= n; j++) {
+        let endIdx = j;
+        while (endIdx > i && isSpace[endIdx - 1]) endIdx--;
+        const lineW = prefix[endIdx] - prefix[i];
+        const trailingPunct = endIdx > i + 1 && NO_START.test(rawUnits[endIdx - 1])
+          && (prefix[endIdx - 1] - prefix[i] <= budget + 1e-6);
+        const limit = trailingPunct ? budget + 1.001 : budget + 1e-6;
+        if (lineW > limit) {
+          if (j === i + 1) { bestLines = 1 + dpLines[j]; bestCost = dpCost[j]; bestJ = j; }
+          break;
+        }
+        let nextStart = j;
+        while (nextStart < n && isSpace[nextStart]) nextStart++;
+        if (nextStart < n) {
+          if (NO_START.test(rawUnits[nextStart])) continue;
+          if (NO_END.test(rawUnits[endIdx - 1])) continue;
+        }
+        const nextLines = dpLines[nextStart];
+        if (nextLines >= 1e9) continue;
+        const candLines = 1 + nextLines;
+        if (candLines > bestLines) continue;
+        let cost = dpCost[nextStart] + (lineW - idealW) * (lineW - idealW) * 1.2;
+        if (nextStart === n) {
+          const minTail = Math.min(6, idealW * 0.55);
+          if (lineW < minTail) cost += (minTail - lineW) * 28;
+        } else {
+          const minHead = Math.min(5, budget * 0.35);
+          if (lineW < minHead) cost += (minHead - lineW) * 20;
+          cost += breakPenalty(endIdx - 1, nextStart);
+          if (isSpace[j - 1] || (j < n && isSpace[j])) cost -= 35;
+        }
+        if (candLines < bestLines || cost < bestCost) {
+          bestLines = candLines; bestCost = cost; bestJ = nextStart;
+        }
+      }
+      if (bestLines >= 1e9) {
+        let j = i + 1;
+        while (j < n && prefix[j + 1] - prefix[i] <= budget + 1e-6) j++;
+        while (j < n && NO_START.test(rawUnits[j])) j++;
+        bestLines = 1 + dpLines[j]; bestCost = dpCost[j]; bestJ = j;
+      }
+      dpLines[i] = bestLines; dpCost[i] = bestCost; dpNext[i] = bestJ;
+    }
+    const lines = [];
+    let cur = 0;
+    while (cur < n) {
+      while (cur < n && isSpace[cur]) cur++;
+      if (cur >= n) break;
+      const nxt = dpNext[cur] > cur ? dpNext[cur] : cur + 1;
+      const line = rawUnits.slice(cur, nxt).join('').trim();
+      if (line) lines.push(line);
+      cur = nxt;
     }
     return lines;
   };

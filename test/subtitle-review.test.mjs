@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { reviewSubtitles } from '../lib/subtitle-review.mjs';
+import { openMeasurementPage } from '../lib/measurement-page.mjs';
+import { runVisualFastGuard } from '../lib/visual-fast-guard.mjs';
 
 /* 回归：Playwright 自带内核缺失时，必须回退到本机 Chrome，而不是把
    所有“字幕实际显示”测试都报成环境错误。 */
@@ -83,4 +85,32 @@ test('批次后段的截字不能因合批而漏检', async t => {
   assert.equal(result.probes, 57);
   assert.equal(result.failures.length, 3);
   assert.ok(result.failures.every(f => f.cue === 19 && !f.matches));
+});
+
+test('reviewSubtitles 与 runVisualFastGuard 可安全共用同一测量会话且拒绝跨文件复用', async t => {
+  const project = fixture(t);
+  const other = fixture(t);
+  fs.writeFileSync(path.join(project, 'scene.html'), `<!doctype html><meta charset="utf-8">
+<style>html,body{margin:0;background:#fff;color:#111}.scene{position:absolute;inset:0}
+.title{position:absolute;left:120px;top:200px;font:48px sans-serif}
+#subbox{position:absolute;left:300px;top:950px;font:40px/1.35 sans-serif}</style>
+<div id="subbox"></div><script>
+window.W=1920;window.H=1080;
+const SUBS=[{s:0.2,e:1.8,t:'共用会话测试字幕'}];
+const scenes=[];
+function addScene(a,b,build){const el=document.createElement('div');el.className='scene';document.body.appendChild(el);build(el);scenes.push({a,b,el});}
+addScene(0,2,root=>{root.innerHTML='<div class="title">共用会话标题</div>';});
+window.renderAt=async t=>{for(const s of scenes)s.el.style.display=t>=s.a&&t<s.b?'block':'none';document.getElementById('subbox').textContent=SUBS.find(s=>t>=s.s&&t<s.e)?.t||'';};
+window.renderAt(0);
+</script>`);
+  const session = await openMeasurementPage(path.join(project, 'scene.html'));
+  try {
+    const subs = await reviewSubtitles(project, { session });
+    const fast = await runVisualFastGuard(project, { session });
+    assert.equal(subs.ok, true, JSON.stringify(subs));
+    assert.equal(subs.probes, 3);
+    assert.equal(fast.ok, true, JSON.stringify(fast));
+    assert.equal(fast.sampled, 1);
+    await assert.rejects(() => reviewSubtitles(other, { session }), /不能复用其他 HTML/);
+  } finally { await session.close(); }
 });

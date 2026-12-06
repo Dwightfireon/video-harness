@@ -258,14 +258,42 @@ _TTS_LEXICON = _load_tts_lexicon()
 
 def _normalize_tts_text(raw):
     """仅作用于 TTS 合成文本的确定性口播读法预处理，不改写字幕显示。"""
-    text = raw.replace("·", "，")
+    text = str(raw or "")
+    # 剥离误入旁白的 Markdown 标记（保留可见正文），防 TTS 读出星号或链接
+    text = re.sub(r"\\[([^\\]\\n]+)\\]\\(https?://[^)\\s]+\\)", r"\\1", text)
+    text = re.sub(r"\\*\\*([^*\\n]+?)\\*\\*", r"\\1", text)
+    text = re.sub(r"`([^`\\n]+?)`", r"\\1", text)
+    text = text.replace("·", "，")
+    # 数学、幂次、倍率、区间与单位口播化
     text = re.sub(r"([A-Za-z0-9]+)\\s*\\^\\s*([A-Za-z0-9]+)", r"\\1的\\2次方", text)
     text = re.sub(r"(\\d+(?:\\.\\d+)?)\\s*×", r"\\1倍", text)
+    text = re.sub(r"(\\d+(?:\\.\\d+)?%?)\\s*[–—~]\\s*(\\d+(?:\\.\\d+)?%?)", r"\\1到\\2", text)
+    text = re.sub(r"(\\d+(?:\\.\\d+)?%)\\s*-\\s*(\\d+(?:\\.\\d+)?%)", r"\\1到\\2", text)
+    text = re.sub(r"\\$\\s*(\\d+(?:,\\d{3})*(?:\\.\\d+)?)", r"\\1美元", text)
+    text = re.sub(r"[¥￥]\\s*(\\d+(?:,\\d{3})*(?:\\.\\d+)?)", r"\\1元", text)
+    text = re.sub(r"€\\s*(\\d+(?:,\\d{3})*(?:\\.\\d+)?)", r"\\1欧元", text)
+    text = re.sub(r"£\\s*(\\d+(?:,\\d{3})*(?:\\.\\d+)?)", r"\\1英镑", text)
+    text = re.sub(r"(?<!\\d)(16|9|4|3|21|1):(9|16|3|4|1)(?!\\d)", r"\\1比\\2", text)
+    text = re.sub(r"(元|美元|欧元|英镑|次|帧|条|个|人)/(月|年|天|小时|分钟|秒|百万)", r"\\1每\\2", text)
+    text = re.sub(r"(\\d+(?:\\.\\d+)?)\\s*ms(?![A-Za-z0-9_])", r"\\1毫秒", text)
+    text = re.sub(r"(\\d+(?:\\.\\d+)?)\\s*nm(?![A-Za-z0-9_])", r"\\1纳米", text)
+    text = re.sub(r"(\\d+(?:\\.\\d+)?)\\s*μm(?![A-Za-z0-9_])", r"\\1微米", text)
+    text = re.sub(r"(\\d+(?:\\.\\d+)?)\\s*kWh(?![A-Za-z0-9_])", r"\\1千瓦时", text)
+    text = re.sub(r"(\\d+(?:\\.\\d+)?)\\s*mAh(?![A-Za-z0-9_])", r"\\1毫安时", text)
+    text = re.sub(r"(\\d+(?:\\.\\d+)?)\\s*fps(?![A-Za-z0-9_])", r"\\1帧每秒", text, flags=re.I)
+    for sym, spoken in (
+        ("≥", "大于等于"), ("≤", "小于等于"), ("≈", "约等于"), ("≠", "不等于"),
+        ("±", "正负"), ("℃", "摄氏度"), ("℉", "华氏度"), ("‰", "千分之"),
+    ):
+        if sym in text:
+            text = text.replace(sym, spoken)
     text = re.sub(r"\\s*→\\s*", "到", text)
     if _TTS_LEXICON:
         for src_tok in sorted(_TTS_LEXICON, key=len, reverse=True):
             text = re.sub(r"(?<![A-Za-z0-9_])" + re.escape(src_tok) + r"(?![A-Za-z0-9_])", _TTS_LEXICON[src_tok], text)
-    return re.sub(r"\\s+", "", text)
+    # 保留英文/数字词间单个空格（防 "Black Forest Labs" 被黏连读坏），同时消除中文冗余空白
+    text = re.sub(r"\\s+", " ", text).strip()
+    return re.sub(r"(?<![A-Za-z0-9])\\s+|\\s+(?![A-Za-z0-9])", "", text)
 
 clips = []
 texts = [_normalize_tts_text(sub["t"]) for sub in SUBS]
@@ -282,25 +310,49 @@ for text in texts:
         pending[key] = text
     else:
         _sentence_audio[key] = hit
-if pending:
-    mp3s = synth_many(list(pending.values()), args.speed, limit=args.tts_concurrency)
-    if len(mp3s) != len(pending):
+def _synth_and_cache_pending(pending, speed, concurrency):
+    """并发合成未命中句，并并行调用 ffmpeg 解码落盘缓存；全部在局部作用域释放中间字节与波形。"""
+    from concurrent.futures import ThreadPoolExecutor
+    items = list(pending.items())
+    mp3s = synth_many([text for _, text in items], speed, limit=concurrency)
+    if len(mp3s) != len(items):
         raise RuntimeError("并发合成的句数与待合成句数不一致，未继续")
+    results = {}
     failures = []
-    for j, (key, text) in enumerate(pending.items()):
-        mp3 = mp3s[j]
-        mp3s[j] = None  # 已处理的压缩音频也不保留到全片结束。
-        if isinstance(mp3, BaseException):
-            failures.append((text, mp3))
-            continue
+
+    def _finish_one(idx):
+        key, text = items[idx]
+        raw_mp3 = mp3s[idx]
+        mp3s[idx] = None  # 已处理的压缩音频也不保留到全片结束。
+        if isinstance(raw_mp3, BaseException):
+            return key, text, None, raw_mp3
         try:
-            _sentence_audio[key] = _cache_write(text, args.speed, trim_silence(_decode_mp3(mp3, text)))
+            ref = _cache_write(text, speed, trim_silence(_decode_mp3(raw_mp3, text)))
+            return key, text, ref, None
         except Exception as exc:
-            failures.append((text, exc))
-    del mp3s, mp3
-    if failures:
-        detail = "; ".join(f"{text[:20]}: {exc}" for text, exc in failures)
-        raise RuntimeError("edge-tts 合成失败，成功句已尽力缓存；未生成 timing 或混流：" + detail) from failures[0][1]
+            return key, text, None, exc
+
+    workers = min(4, max(1, os.cpu_count() or 2), len(items))
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            done_rows = list(pool.map(_finish_one, range(len(items))))
+    else:
+        done_rows = [_finish_one(j) for j in range(len(items))]
+    for key, text, ref, err in done_rows:
+        if err is not None:
+            failures.append((text, err))
+        else:
+            results[key] = ref
+    return results, failures
+
+if pending:
+    _cached_new, _failures = _synth_and_cache_pending(pending, args.speed, args.tts_concurrency)
+    _sentence_audio.update(_cached_new)
+    del _cached_new
+    if _failures:
+        detail = "; ".join(f"{text[:20]}: {exc}" for text, exc in _failures)
+        raise RuntimeError("edge-tts 合成失败，成功句已尽力缓存；未生成 timing 或混流：" + detail) from _failures[0][1]
+    del _failures
 
 for i, sub in enumerate(SUBS):
     s = sub["s"]

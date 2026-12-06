@@ -27,6 +27,7 @@ import { readJob } from '../lib/discovery-job.mjs';
 import { shouldBuild } from '../lib/timing-plan.mjs';
 import { observeTaskCompletion } from '../lib/task-completion.mjs';
 import { acquireQueueDispatch, dispatchDailyBuild, queueProductionBusy } from '../lib/daily-build.mjs';
+import { materializeProjectResearch } from '../lib/project-research.mjs';
 
 const HARNESS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VH = path.join(HARNESS, 'vh.mjs');
@@ -67,9 +68,18 @@ function dispatch(item) {
 
   const materials = path.join(projectDir, 'materials');
   fs.mkdirSync(materials, { recursive: true });
-  /* 同一个简报文本既写进 materials/选题.md，也作为 ask 的输入。
-   * 实验开关打开时两份都带原文摘录；默认关闭时与旧行为逐字一致。 */
-  fs.writeFileSync(path.join(materials, mode === 'article' ? '原文.md' : '选题.md'), brief + '\n', 'utf8');
+  /* 同一个简报文本既写进 materials/选题.md，也作为 ask 的输入；
+   * 若上游已保存一手调研正文记录，确定性落地到项目内 research/sources-pack.md，避免下游越权失败或重复联网抓取。 */
+  let materialBody = brief;
+  if (item?.research?.recordPath) {
+    try {
+      const mat = materializeProjectResearch(ROOT, projectDir, item);
+      if (mat.written) {
+        materialBody += `\n\n---\n已自动落地项目内一手原文逐字摘录：\`${mat.relPath}\`（覆盖 ${mat.pages} 篇正文 / ${mat.items} 段机制与边界切片，共 ${mat.chars} 字符）。写稿与事实核对请直接读取该文件，无需越权访问外部目录或重复抓取已收录 URL。`;
+      }
+    } catch {}
+  }
+  fs.writeFileSync(path.join(materials, mode === 'article' ? '原文.md' : '选题.md'), materialBody + '\n', 'utf8');
 
   /* 先记账再派发：即使这一轮被打断，"这一支已经开过工"也要留痕，
    * 否则下次会重复建一个同名项目再跑一遍。 */

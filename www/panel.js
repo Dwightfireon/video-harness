@@ -300,8 +300,12 @@ function paintClock() {
 }
 
 /* ---------- 场次章节 ---------- */
+let chapterEls = [];
+let activeChapterIdx = -1;
 function renderChapters() {
   const box = $('#chapters'); box.innerHTML = '';
+  chapterEls = [];
+  activeChapterIdx = -1;
   for (const sc of SCENES) {
     const el = document.createElement('button');
     el.className = 'chapt'; el.dataset.i = sc.i;
@@ -309,19 +313,29 @@ function renderChapters() {
     el.title = `${sc.start.toFixed(1)}s–${sc.end.toFixed(1)}s  ${sc.text.slice(0, 30)}`;
     el.onclick = () => seek(sc.start + 0.02);
     box.appendChild(el);
+    chapterEls.push({ i: sc.i, start: sc.start, end: sc.end, el });
   }
 }
 function paintChapter(t) {
-  const cur = SCENES.find(sc => t >= sc.start - 0.4 && t < sc.end + 0.4);
-  document.querySelectorAll('.chapt').forEach(el => {
-    el.classList.toggle('on', cur && +el.dataset.i === cur.i);
-  });
+  let nextIdx = -1;
+  for (let i = 0; i < chapterEls.length; i++) {
+    const c = chapterEls[i];
+    if (t >= c.start - 0.4 && t < c.end + 0.4) { nextIdx = i; break; }
+  }
+  if (nextIdx === activeChapterIdx) return;
+  if (activeChapterIdx >= 0 && chapterEls[activeChapterIdx]) chapterEls[activeChapterIdx].el.classList.remove('on');
+  if (nextIdx >= 0 && chapterEls[nextIdx]) chapterEls[nextIdx].el.classList.add('on');
+  activeChapterIdx = nextIdx;
 }
 
 /* ---------- 脚本对照 ---------- */
+let scriptRows = [];
+let activeScriptIdx = -1;
 function buildScript() {
   // 把 SUBS 的句子按场次分桶（场次由 addScene 区间定）
   const box = $('#script'); box.innerHTML = '';
+  scriptRows = [];
+  activeScriptIdx = -1;
   const byScene = SCENES.map(sc => []);
   for (const sub of SUBS) {
     const sc = SCENES.find(sc => sub.s >= sc.start - 0.01 && sub.s < sc.end) || {};
@@ -339,22 +353,43 @@ function buildScript() {
       row.innerHTML = `<span class="no">·</span><span class="tt">${esc(sub.t)}</span><span class="cell">${sub.s.toFixed(1)}s</span>`;
       row.onclick = () => seek(sub.s);
       sec.appendChild(row);
+      scriptRows.push({ s: +sub.s, e: +sub.e, el: row });
     });
     box.appendChild(sec);
   });
 }
 function paintScript(t) {
-  const rows = document.querySelectorAll('#script .line');
-  let hit = null;
-  rows.forEach(r => {
-    const on = t >= +r.dataset.s && t < +r.dataset.e;
-    r.classList.toggle('now', on);
-    if (on) hit = r;
-  });
-  if (hit) {
-    const box = $('#script');
-    const y = hit.offsetTop - box.clientHeight / 2 + hit.clientHeight / 2;
-    if (Math.abs(box.scrollTop - y) > 60) box.scrollTo({ top: y, behavior: 'smooth' });
+  let hitIdx = -1;
+  if (activeScriptIdx >= 0 && activeScriptIdx < scriptRows.length) {
+    const cur = scriptRows[activeScriptIdx];
+    if (t >= cur.s && t < cur.e) hitIdx = activeScriptIdx;
+  }
+  if (hitIdx < 0 && scriptRows.length) {
+    // Binary search for the last row with s <= t, then check bounds.
+    let lo = 0, hi = scriptRows.length - 1, cand = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (scriptRows[mid].s <= t) { cand = mid; lo = mid + 1; }
+      else hi = mid - 1;
+    }
+    if (cand >= 0 && t < scriptRows[cand].e) hitIdx = cand;
+    else {
+      // Fallback for any unsorted/overlapping rows
+      for (let i = 0; i < scriptRows.length; i++) {
+        if (t >= scriptRows[i].s && t < scriptRows[i].e) hitIdx = i;
+      }
+    }
+  }
+  if (hitIdx !== activeScriptIdx) {
+    if (activeScriptIdx >= 0 && scriptRows[activeScriptIdx]) scriptRows[activeScriptIdx].el.classList.remove('now');
+    if (hitIdx >= 0 && scriptRows[hitIdx]) {
+      const hit = scriptRows[hitIdx].el;
+      hit.classList.add('now');
+      const box = $('#script');
+      const y = hit.offsetTop - box.clientHeight / 2 + hit.clientHeight / 2;
+      if (Math.abs(box.scrollTop - y) > 60) box.scrollTo({ top: y, behavior: 'smooth' });
+    }
+    activeScriptIdx = hitIdx;
   }
   paintChapter(t);
 }

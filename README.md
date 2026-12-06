@@ -118,7 +118,7 @@ node vh.mjs --help
 | **发布** | 网页发布台，单条投稿或每日固定时点待发队列，失败即停 | `http://127.0.0.1:8144/publish` |
 
 发布台已并入工作台（同一套 `desk/service.mjs` 用例，不再维护两套表单），
-双击 `打开发布台.command` 直接打开那个页面。Electron 版仍可用 `npm run desk`，
+双击 `打开工作台.command` 后点页面顶部「发布台 →」即可。Electron 版仍可用 `npm run desk`，
 但不是主路径。详见 [发布台并入工作台](docs/publish-workbench-merge-2026-11-08.md)。
 
 定时派发不内置守护进程：`scripts/schedule-daemon.mjs --once` 可以交给 cron / launchd
@@ -588,10 +588,10 @@ node vh.mjs pack --video-only --dir projects/我的片子   # 明确不携带文
 每篇文章按内容选择简洁画面，不默认要求两版试稿或关键样片；用户主动要求视觉探索时才增加。图片存在和测试全绿不能证明看过或讲清楚。
 `comet` 的机身特写是专门设计的样片，**尚未证明任意文章一键生成都达到同等质量**。
 
-## 发布台（双击 `打开发布台.command`）
+## 发布台（工作台顶部「发布台 →」）
 
 视频做完后不用再去 B 站网页手填表单：本地选项目 → 改标题/标签/简介 → 选分区 → 一键投稿。
-关窗即退出；窗口卡住时用 `关闭发布台.command`。
+在工作台页面点顶部「发布台 →」进入；不用时关掉工作台即可。
 
 - **走接口，不走网页填表**：`preupload` 申请线路 → UPOS 分块上传 → 封面上传 → `/x/vu/web/add/v3` 提交。B 站页面改版不影响，失败能看到服务端 code 与 message。
 - **登录只扫一次码**：手机 B 站 App 扫码，凭据存 `~/.config/video-harness/bilibili.json`（0600），不进项目、不进交付包。保存整份投稿相关 cookie（含 `buvid3` 等设备标识，缺了会被风控拦成 403），仅排除体积大的追踪指纹。
@@ -658,7 +658,6 @@ www/player.html|panel.* 播放器（脚本对照 / 分镜 / 成片 / 指挥）
 assets/fx-block.html    vh enhance 注入的画面手法库
 references/clarity.md   解释质量规范
 references/quality.md   画面质量手册
-docs/历史记录/          审查、诊断、修复与优化批次记录（索引见其 README）
 projects/  demo/        你的项目；dist/ 交付包；.vh-trash/ 删除的项目
 desk/                   发布台（Electron）：B 站投稿，走接口不填网页
 ```

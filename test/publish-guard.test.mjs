@@ -34,6 +34,47 @@ test('-412 归为风控拦截，建议先查账号而不是重试', () => {
   assert.match(result.advice, /创作中心|账号/);
 });
 
+/* 真实事故（2026-12-04）：创建上传会话返回 502 整页 HTML，harness 自己的提示文案里
+ * 写了「可能是登录过期、请求过快或风控」，归因逻辑拿整条 message 去匹配 /过快/，
+ * 于是 502 被记成 kind='rate'，界面让用户白等十分钟，还写进账号级冷却。 */
+test('5xx 与网关拦截页是平台侧故障，不能归成风控限流', () => {
+  const result = classifyPublishError(Object.assign(
+    new Error('创建上传会话 失败：HTTP 502 服务端返回了 HTML 页面而不是接口数据（HTTP 502）'),
+    { httpStatus: 502, step: 'upload', upstream: true }));
+  assert.equal(result.kind, 'upstream');
+  assert.equal(result.retryable, true);
+  assert.equal(result.waitMs, undefined, '上游故障不产生账号级冷却');
+  assert.match(result.advice, /不代表你发得太多/);
+});
+
+test('没有 upstream 标记的 502 仍然按平台侧故障处理，不靠我们自己写的文案判断', () => {
+  assert.equal(classifyPublishError({ message: '创建上传会话 失败：HTTP 502', httpStatus: 502 }).kind, 'upstream');
+});
+
+test('旧文案里带着「请求过快或风控」也不能把自己写的话当成平台原话', () => {
+  const result = classifyPublishError(Object.assign(
+    new Error('创建上传会话 失败：HTTP 502 服务端返回了拦截页（可能是登录过期、请求过快或风控），不是接口数据'),
+    { httpStatus: 502 }));
+  assert.equal(result.kind, 'upstream');
+});
+
+test('真正限流要有平台的原始 message：JSON 里的「过快」才算', () => {
+  const real = classifyPublishError({ message: '申请上传线路 失败：HTTP 406', httpStatus: 406, code: 406,
+    payload: { code: 406, message: '您上传视频过快，请您稍作休息后再继续' } });
+  assert.equal(real.kind, 'rate');
+  assert.ok(real.waitMs > 0);
+  // 只有我们自己拼的说明、没有平台 message 时，不按限流记冷却
+  const selfWording = classifyPublishError({ message: '申请上传线路 失败：请稍后再试', httpStatus: 400 });
+  assert.equal(selfWording.kind, 'other');
+});
+
+test('上游故障不写冷却：日志里没有 rate，下次提交立刻放行', t => {
+  const root = tmp(t);
+  const upstream = classifyPublishError({ message: 'HTTP 502', httpStatus: 502, upstream: true });
+  recordAttempt(root, { project: 'p', title: 't', outcome: 'not-submitted', kind: upstream.kind, message: '502' });
+  assert.equal(checkBeforePublish(root, { project: 'p', fingerprint: null, now: Date.now() }).ok, true);
+});
+
 test('提交阶段结果未知时不建议重试', () => {
   const result = classifyPublishError({ message: '提交投稿结果无法确认', step: '提交投稿', outcome: 'unknown' });
   assert.equal(result.kind, 'unknown');

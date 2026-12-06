@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { sceneFrameIntervals, performanceRendererSource } from '../lib/renderer-performance-upgrade.mjs';
-import { repairRenderer } from '../lib/renderer-upgrade.mjs';
+import { rendererIdentity, repairRenderer } from '../lib/renderer-upgrade.mjs';
 import { skillDir } from '../lib/state.mjs';
 
 test('disjoint selections keep fade padding, merge adjacent padded ranges, clamp and round', () => {
@@ -33,6 +33,7 @@ test('approved template migration: exact backup, idempotency, syntax and customi
   fs.writeFileSync(path.join(dir, 'render.mjs'), original);
   const result = repairRenderer(dir);
   assert.equal(result.kind, 'performance');
+  assert.equal(rendererIdentity(dir).browserSecurity, true);
   assert.equal(fs.readFileSync(result.backup, 'utf8'), original);
   assert.equal(repairRenderer(dir).changed, false);
   const syntax = spawnSync(process.execPath, ['--check', path.join(dir, 'render.mjs')], { encoding: 'utf8' });

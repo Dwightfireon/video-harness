@@ -1,16 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import fs from 'node:fs';
-import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { LEXICON, OBJECT_KINDS, promptHint } from '../lib/lexicon.mjs';
 
-const REF = path.join(import.meta.dirname, '..', 'references', 'lexicon.md');
-
-/* 语汇库必须与参考文档条数一致（防止文档加了、程序没加） */
-test('lexicon：程序条目数与 references/lexicon.md 一致', () => {
-  const md = fs.readFileSync(REF, 'utf8');
-  const rows = md.split('\n').filter(l => /^\|\s*\d+\s*\|/.test(l));
-  assert.equal(LEXICON.length, rows.length, `程序 ${LEXICON.length} 条，文档 ${rows.length} 条`);
+test('lexicon CLI prints each executable mapping in order, without a second table', () => {
+  const cli = fileURLToPath(new URL('../vh.mjs', import.meta.url));
+  const output = execFileSync(process.execPath, [cli, 'lexicon'], { encoding: 'utf8' });
+  const rows = [...output.matchAll(/^  (.+)\n    → (.+)　（(.+)）$/gm)]
+    .map(([, when, how, why]) => ({ when, how, why }));
+  assert.deepEqual(rows, LEXICON.map(({ when, how, why }) => ({ when, how, why })));
 });
 
 /* 每条都要有 4 个字段，且不能为空 */

@@ -59,12 +59,24 @@ test('narrow edits do not inherit full authoring work and composition preserves 
   assert.match(TASK_PROMPTS['edit-visual'], /不动 脚本\.md \/ 方案\.md/);
 });
 
-test('OpenCode builder has the same explanation and visual contract, retaining article scope', () => {
-  explanationContract(builder);
-  visualContract(builder);
-  assert.match(builder, /沿它的主题、核心判断、论述顺序讲/);
-  assert.match(builder, /默认不限时长，已有显式上限保留/);
-  assert.match(builder, /允许静止，不为指标加动效/);
+test('production builder configuration denies direct stage tools, guard bypass and destructive actions', () => {
+  const frontmatter = builder.match(/^---\n([\s\S]*?)\n---(?:\n|$)/)?.[1];
+  assert.ok(frontmatter, 'OpenCode agent configuration is missing');
+  assert.match(frontmatter, /^mode: primary$/m);
+  const rules = new Map();
+  for (const [, action, resource, effect] of frontmatter.matchAll(
+    /^  - action: (\w+)\n    resource: ("[^"]+")\n    effect: (\w+)$/gm,
+  )) {
+    assert.ok(!rules.has(`${action}:${JSON.parse(resource)}`), `duplicate rule: ${action} ${resource}`);
+    rules.set(`${action}:${JSON.parse(resource)}`, effect);
+  }
+  for (const key of [
+    'external_directory:*', 'edit:scene.html', 'edit:**/scene.html',
+    'shell:node *gen.mjs*', 'shell:node *render.mjs*',
+    'shell:python*voice-kokoro.py*', 'shell:*--allow-layout-issues*',
+    'shell:node vh.mjs prune*--all*', 'shell:node vh.mjs dist*--purge*',
+    'shell:git push*', 'shell:git reset --hard*',
+  ]) assert.equal(rules.get(key), 'deny', key);
 });
 
 test('the actual local system prompt carries the contract without model calls or production', async t => {
