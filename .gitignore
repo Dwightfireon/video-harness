@@ -71,3 +71,16 @@ docs/历史记录/
 docs/agent-text-ablation-*.md
 docs/script-craft-*.md
 scripts/agent-text-eval/
+/*.full.md
+
+# 个人操作手册：本地保留，不进仓库
+使用说明.md
+使用说明.local.md
+
+# 开发过程记录：复盘/审查/修复/根因，本地保留不进仓库
+# 仅保留 docs/ 下对使用者有用的 API 与功能说明
+docs/*.md
+!docs/sdf-scene-api.md
+!docs/workbench-production.md
+!docs/unattended-production.md
+!docs/narration-defaults-2026-11-11.md
