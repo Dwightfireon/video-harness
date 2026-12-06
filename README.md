@@ -118,7 +118,7 @@ node vh.mjs --help
 | **发布** | 网页发布台，单条投稿或每日固定时点待发队列，失败即停 | `http://127.0.0.1:8144/publish` |
 
 发布台已并入工作台（同一套 `desk/service.mjs` 用例，不再维护两套表单），
-双击 `打开工作台.command` 后点页面顶部「发布台 →」即可。Electron 版仍可用 `npm run desk`，
+启动工作台后点页面顶部「发布台 →」即可。Electron 版仍可用 `npm run desk`，
 但不是主路径。详见 [发布台并入工作台](docs/publish-workbench-merge-2026-11-08.md)。
 
 定时派发不内置守护进程：`scripts/schedule-daemon.mjs --once` 可以交给 cron / launchd

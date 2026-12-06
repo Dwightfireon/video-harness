@@ -62,6 +62,9 @@ dbg-tmp.mjs
 dbg-*.mjs
 dbg-*.py
 
+# 本机双击入口：个人便利脚本，不进仓库（scripts/install-scheduler.command 除外）
+/*.command
+
 # 内部调研与工作笔记：不进仓库，只保留代码
 research/
 docs/历史记录/
