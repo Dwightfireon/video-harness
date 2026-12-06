@@ -105,6 +105,7 @@ for (const stage of ['clip evaluate', 'screenshots', 'pixel evaluate', 'opacity 
       screenshot: async options => {
         screenshots++;
         if (stage === 'screenshots' || (stage === 'opacity screenshot' && screenshots > 1)) throw failure;
+        if (stage === 'pixel evaluate') return Buffer.from('non-png-triggers-browser-fallback');
         return page.screenshot(options);
       },
     });

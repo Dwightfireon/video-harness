@@ -58,12 +58,17 @@ test('真实界面与HTTP/后台任务联调：先提问题再调查，来源随
     await page.setViewportSize({ width: 1280, height: 1000 });
   }
   const first = page.locator('#discCandidates > article').first();
-  assert.equal(await first.getByRole('button', { name: '想做并加入队列', exact: true }).isVisible(), false);
+  const enqueueBtn = first.getByRole('button', { name: '想做并加入队列', exact: true });
+  assert.equal(await enqueueBtn.isDisabled(), true);
   fs.writeFileSync(fake, modelOutput([result[0]], true), { mode: 0o755 });
   await first.getByRole('button', { name: '调查此题', exact: true }).click();
-  await first.getByRole('button', { name: '想做并加入队列', exact: true }).waitFor({ state: 'visible' });
+  await page.waitForFunction(() => {
+    const btn = [...document.querySelectorAll('#discCandidates > article button')]
+      .find(el => el.getAttribute('aria-label') === '想做并加入队列');
+    return Boolean(btn && !btn.disabled);
+  });
   assert.equal(readSchedule(root).items.length, 0, '调查不自动入队');
-  await first.getByRole('button', { name: '想做并加入队列', exact: true }).click();
+  await enqueueBtn.click();
   await page.waitForSelector('#queueList .queue-item', { state: 'attached' });
   const item = readSchedule(root).items[0];
   assert.equal(item.why, result[0].why);

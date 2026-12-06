@@ -10,15 +10,7 @@
 
 0.35 秒为句尾留白 0.15 + 下一句前空档 0.20。句内标点停顿保留；场景间仍额外留原有的 0.35 秒，另有原有场尾余量，不把全片所有停顿压成同一个长度。
 
-## 默认值与兼容
-
-- 唯一全局默认：`assets/voice-defaults.json`。
-- `scripts/voice-edge-tts-patch.py` 只在显式新建/转换已知 Kokoro 模板时，将默认快照写进新生成脚本的 `VH_NARRATION_DEFAULTS`。脚本自身也用该快照设置默认音色、语速和实测时间轴留白。
-- `lib/voice-defaults.mjs` 只读解析快照，不导入或执行项目 Python。`measure`、`voice`、`voice-sample` 使用同一项目参数解析。
-- 音色/语速优先级：显式 CLI → 已有 `timing.json` 测量 → `out/.vh-state.json` 测量参数 → 项目快照。
-- 无快照的历史项目仍沿用旧回退（晓依 / 1.0）；历史项目自身脚本的停顿实现不改写。
-- 中央默认今后再变，已有脚本快照仍保持不变。修改项目快照属于修改合成脚本，原有脚本身份机制仍生效，不补签旧测量或手改缓存指纹。
-- 小样使用既有测量参数或项目快照，不会因为只试听一次新音色就更改正式测量。
+当前默认值见 [`assets/voice-defaults.json`](../assets/voice-defaults.json)，优先级和旧项目兼容见[旁白默认值用例](../test/voice-defaults.test.mjs)。
 
 ## 验证
 

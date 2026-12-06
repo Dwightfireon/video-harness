@@ -104,10 +104,10 @@ for (const event of events) console.log(JSON.stringify(event));
   await page.click('#discBtn');
   await page.waitForSelector('#discCandidates > article', { timeout: 20000 });
   const card = page.locator('#discCandidates > article');
-  assert.equal(await card.locator(':scope > h3').textContent(), item.coreQuestion);
+  assert.equal(await card.locator(':scope > h3').textContent(), item.topic);
   assert.match(await card.locator('.topic-evidence-meta').textContent(), /尚未调查/);
   assert.equal(await card.getByRole('button', { name: '调查此题', exact: true }).isVisible(), true);
-  assert.equal(await card.getByRole('button', { name: '想做并加入队列', exact: true }).isVisible(), false);
+  assert.equal(await card.getByRole('button', { name: '想做并加入队列', exact: true }).isDisabled(), true);
   const saved = readSchedule(root).discoveryTopics[0];
   assert.equal(saved.question.version, 1);
   assert.equal(saved.research, undefined);
@@ -118,9 +118,13 @@ for (const event of events) console.log(JSON.stringify(event));
   assert.equal(posts.filter(call => call.path === '/_api/schedule/discover').length, 1, '不隐式执行第二次调查');
   await page.waitForFunction(() => !document.querySelector('#discBtn').disabled);
   await card.getByRole('button', { name: '调查此题', exact: true }).click();
-  await card.getByRole('button', { name: '想做并加入队列', exact: true }).waitFor({ state: 'visible', timeout: 20000 });
+  await page.waitForFunction(() => {
+    const btn = [...document.querySelectorAll('#discCandidates > article button')]
+      .find(el => el.getAttribute('aria-label') === '想做并加入队列');
+    return Boolean(btn && !btn.disabled);
+  }, undefined, { timeout: 20000 });
   assert.equal(readSchedule(root).items.length, 0, '调查完成不自动入队');
-  assert.equal(await card.locator(':scope > h3').textContent(), item.coreQuestion, '原题不被调查替换');
+  assert.equal(await card.locator(':scope > h3').textContent(), item.topic, '原题不被调查替换');
   assert.match(await card.locator('.topic-evidence-meta').textContent(), /已有研究线索/);
   const researchPost = posts.filter(call => call.path === '/_api/schedule/discover').at(-1).body;
   assert.deepEqual(researchPost, { operation: 'research', topicId: saved.id });

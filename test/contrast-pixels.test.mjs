@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import { launchBrowser } from '../lib/browser.mjs';
 import { sampleTextContrast } from '../lib/contrast-rendered.mjs';
 
-test('对比度截图只读取一次像素缓冲，仍逐文字保留原网格的颜色判定', async t => {
+test('对比度截图在纯 Node 侧完成解码与采样，零浏览器 Canvas 像素回传，仍逐文字保留颜色判定', async t => {
   const browser = await launchBrowser(chromium, { headless: true }); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 320, height: 180 } });
   await page.setContent('<style>html,body{margin:0;background:white}</style>');
@@ -18,7 +18,7 @@ test('对比度截图只读取一次像素缓冲，仍逐文字保留原网格�
     { ...common, id: 'clear', text: 'Black', color: 'rgb(0, 0, 0)' },
     { ...common, id: 'faint', text: 'Faint', color: 'rgb(240, 240, 240)' },
   ], { t: 1, scene: 1 });
-  assert.equal(await page.evaluate(() => window.pixelReadCalls), 1);
+  assert.equal(await page.evaluate(() => window.pixelReadCalls), 0);
   assert.equal(findings.length, 1); assert.equal(findings[0].element, 'faint');
   assert.equal(findings[0].background, '#ffffff'); assert.equal(findings[0].ratio, 1.14);
 });

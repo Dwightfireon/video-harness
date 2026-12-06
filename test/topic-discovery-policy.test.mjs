@@ -41,11 +41,11 @@ test('调度器：dry-run 不发现，制作统一保留选题依据', () => {
   const source = fs.readFileSync(new URL('../scripts/schedule-daemon.mjs', import.meta.url), 'utf8');
   assert.match(source, /if \(!has\('dry-run'\)\) await maybeDiscover/);
   assert.match(source, /origin: 'automatic'/);
-  /* 选题简报只算一次：写进 materials/选题.md 的与交给 ask 的必须是同一份，
-   * 否则实验开关（原文摘录）会只影响一边，A/B 的变量就不干净了。 */
-  assert.match(source, /const brief = topicBrief\(item/);
-  assert.match(source, /'选题.md'\), brief \+ '\\n'/);
-  assert.match(source, /run\(\['ask', brief/);
-  /* 原文摘录默认关闭：只有显式开关才把 root 传进去。 */
-  assert.match(source, /researchPackEnabled\(\) \? \{ root: ROOT \} : \{\}/);
+  /* 选题简报通过 queuedProduction 只算一次，先落盘 materials/选题.md（或 原文.md），
+   * 再通过 --input-file 原样交给 ask，保证两边读到同一份输入且原文摘录默认关闭。 */
+  assert.match(source, /input:\s*brief[\s\S]*queuedProduction\(ROOT,\s*item\)/);
+  assert.match(source, /mode === 'article' \? '原文\.md' : '选题\.md'\),\s*materialBody \+ '\\n'/);
+  assert.match(source, /run\(\['ask',\s*'--input-file',\s*path\.join\(projectDir,\s*'materials',\s*mode === 'article' \? '原文\.md' : '选题\.md'\)/);
+  const scheduleSrc = fs.readFileSync(new URL('../lib/schedule.mjs', import.meta.url), 'utf8');
+  assert.match(scheduleSrc, /topicBrief\(item,\s*researchPackEnabled\(\) \? \{ root \} : \{\}\)/);
 });

@@ -23,11 +23,12 @@ export function createTestRoot(base = os.tmpdir()) {
 
 /* 只接受“系统临时目录下一层、带本轮标记”的目录；符号链接、根目录、用户目录一律拒绝。 */
 export function cleanupTestRoot(root, base = os.tmpdir()) {
+  try { if (fs.lstatSync(root).isSymbolicLink()) return false; } catch { return false; }
   const resolved = realOrNull(root), parent = realOrNull(base);
   if (!resolved || !parent || path.dirname(resolved) !== parent || !path.basename(resolved).startsWith(PREFIX)) return false;
   let marker;
   try { marker = JSON.parse(fs.readFileSync(path.join(resolved, MARKER), 'utf8')); } catch { return false; }
-  if (marker?.version !== 1) return false;
+  if (marker?.version !== 1 || (marker.pid != null && marker.pid !== process.pid)) return false;
   try { fs.rmSync(resolved, { recursive: true, force: true }); return !fs.existsSync(resolved); } catch { return false; }
 }
 
@@ -44,35 +45,71 @@ export function defaultConcurrency(cpus = os.availableParallelism?.() ?? os.cpus
   return cpus >= 8 ? 4 : 2;
 }
 
-export function runTests({ files = testFiles(), base = os.tmpdir(), stdio = 'inherit', env = process.env, onRoot,
-  concurrency = Number(env.VH_TEST_CONCURRENCY || defaultConcurrency()) } = {}) {
+const HEAVY_TEST_RE = /\b(?:playwright|launchBrowser|openMeasurementPage|openPreviewPage|measureContrast|measureLayout|runVisualFastGuard|reviewSubtitles|createServer|startServer|ffmpeg|ffprobe|vh\.mjs)\b/;
+
+export function partitionTestFiles(files) {
+  const fast = [], heavy = [];
+  for (const file of files) {
+    let src = '';
+    try { src = fs.readFileSync(file, 'utf8'); } catch {}
+    if (HEAVY_TEST_RE.test(src)) heavy.push(file);
+    else fast.push(file);
+  }
+  return { fast, heavy };
+}
+
+export function runTests(options = {}) {
+  const { files = testFiles(), base = os.tmpdir(), stdio = 'inherit', env = process.env, onRoot,
+    concurrency = Number(env.VH_TEST_CONCURRENCY || defaultConcurrency()) } = options;
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) throw new Error('VH_TEST_CONCURRENCY 必须为 1–16 的整数');
   const root = createTestRoot(base);
   onRoot?.(root);
-  /* 在测试内部再启动测试时，继承 NODE_TEST_CONTEXT 会让子进程按“同名测试子进程”
-   * 协议运行，失败被吞掉、退出码为 0。只对子进程去掉这个内部变量。 */
   const childEnv = { ...env, TMPDIR: root, TMP: root, TEMP: root };
   delete childEnv.NODE_TEST_CONTEXT;
-  // Many suites start actual Chromium/ffmpeg/process trees. CPU-count default
-  // concurrency can exhaust a desktop before a useful test result is emitted.
-  const child = spawn(process.execPath, ['--test', '--test-concurrency=' + concurrency, ...files], {
-    cwd: ROOT,
-    stdio,
-    env: childEnv,
-  });
-  let settled = false;
-  return new Promise(resolve => {
+  const cpus = os.availableParallelism?.() ?? os.cpus().length;
+  const explicitCap = Boolean(env.VH_TEST_CONCURRENCY) || options.concurrency !== undefined;
+  const { fast, heavy } = explicitCap || files.length <= 4 ? { fast: [], heavy: files } : partitionTestFiles(files);
+  const batches = [
+    ...(fast.length ? [{ list: fast, cap: Math.min(16, Math.max(concurrency, cpus)) }] : []),
+    ...(heavy.length ? [{ list: heavy, cap: concurrency }] : []),
+  ];
+  if (!batches.length) batches.push({ list: [], cap: concurrency });
+
+  let activeChild = null, abortedSignal = null;
+  const onSignal = signal => {
+    abortedSignal = signal;
+    try { activeChild?.kill(signal); } catch {}
+  };
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, () => onSignal(signal));
+
+  const runBatch = ({ list, cap }) => new Promise(resolve => {
+    const child = spawn(process.execPath, ['--test', '--test-concurrency=' + cap, ...list], {
+      cwd: ROOT, stdio, env: childEnv,
+    });
+    activeChild = child;
+    let done = false;
     const finish = (code, signal) => {
-      if (settled) return; settled = true;
-      const cleaned = cleanupTestRoot(root, base);
-      resolve({ code: code ?? 1, signal, root, cleaned });
+      if (done) return; done = true; activeChild = null;
+      resolve({ code: code ?? 1, signal });
     };
     child.on('error', () => finish(1, null));
     child.on('exit', finish);
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-      process.once(signal, () => { try { child.kill(signal); } catch {} });
-    }
   });
+
+  return (async () => {
+    let code = 0, signal = null;
+    try {
+      for (const batch of batches) {
+        if (abortedSignal) { signal = abortedSignal; code = 1; break; }
+        const res = await runBatch(batch);
+        if (res.signal) { signal = res.signal; code = 1; break; }
+        if (res.code !== 0) code = res.code;
+      }
+    } finally {
+      const cleaned = cleanupTestRoot(root, base);
+      return { code, signal, root, cleaned };
+    }
+  })();
 }
 
 async function main() {

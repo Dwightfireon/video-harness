@@ -56,8 +56,9 @@ import {
 import { currentArtifactInputs, createArtifactRecord, artifactStatus, mediaFingerprint } from './lib/artifact-status.mjs';
 import { normalizeGeneratedMetadata, generatorCapabilityWarning } from './lib/generator-metadata.mjs';
 import { normalizeScriptMetadata, scriptNumberingIssue } from './lib/script-metadata.mjs';
+import { checkProjectSceneSync } from './lib/scene-sync.mjs';
 import { launchBrowser, closeLaunchedBrowsers } from './lib/browser.mjs';
-import { renderCacheState } from './lib/render-cache.mjs';
+import { renderCacheState, sharedFingerprint } from './lib/render-cache.mjs';
 import { repairRenderer, rendererIdentity, knownRendererReviewGate } from './lib/renderer-upgrade.mjs';
 import { renderSettings, renderBudget, diskObservation, budgetReport, renderTimeoutMs, sameRenderSettings, renderRequestError } from './lib/render-budget.mjs';
 import { pipelinePlan, planReport } from './lib/pipeline-plan.mjs';
@@ -74,10 +75,17 @@ import { acquireProductionLock, registerProductionChild, readProductionLock } fr
 import { cancelTaskProcesses, clearStoppedRun, stopRecordedChildren } from './lib/process-lifecycle.mjs';
 import { recordPerformance, ingestRendererEvents, performanceRunId } from './lib/performance.mjs';
 import { upgradeVoice } from './lib/voice-upgrade.mjs';
+import { upgradeTimeline } from './lib/generator-upgrade.mjs';
 import { initializeContentReview, contentReviewStatus, contentReviewInputs, recordContentReview, assertContentReviewed } from './lib/content-review.mjs';
 import { assertVoiceTimingCurrent } from './lib/timing-observation.mjs';
 import { workflowPolicy, workflowPrompt, configureWorkflow } from './lib/workflow-policy.mjs';
 import { DEFAULT_NARRATION, projectVoiceDefaults, voiceParameters } from './lib/voice-defaults.mjs';
+/* 桌面端/非交互式 shell 启动时 PATH 常缺 nvm 与 Homebrew，补齐到末尾（不覆盖显式 PATH）避免找不到 opencode / ffmpeg。 */
+{
+  const current = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const extras = [path.dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin'].filter(d => d && !current.includes(d) && fs.existsSync(d));
+  if (extras.length) process.env.PATH = [...current, ...extras].join(path.delimiter);
+}
 const args = process.argv.slice(2);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const getArg = (k, d) => {
@@ -344,7 +352,7 @@ function resolveProject(explicitDir) {
 }
 const SKILL = skillDir(getArg('skill', ''));
 const SKILL_SCRIPTS = SKILL ? path.join(SKILL, 'scripts') : null;
-if (!SKILL && !['preview', 'status', 'plan', 'subtitles', 'adopt', 'automation', 'workflow', 'quality', 'voice-sample', 'review-status', 'content-review', 'script-review', 'performance'].includes(cmd) && !has('dry-run')) {
+if (!SKILL && !['preview', 'status', 'plan', 'subtitles', 'adopt', 'automation', 'workflow', 'quality', 'voice-sample', 'review-status', 'content-review', 'script-check', 'script-review', 'script-pacing', 'humanize', 'performance'].includes(cmd) && !has('dry-run')) {
   say('⚠ 没找到 skill 目录（默认 ~/.config/opencode/skills/article-video）——build/measure 会不可用');
 } else if (!SKILL && ['preview', 'status'].includes(cmd)) {
   say('（提示：没找到 skill 目录，与 skill 相关的检查跳过）');
@@ -395,6 +403,8 @@ async function cmdNew() {
   if (rendererRepair.changed) say('✓ 已升级已知项目渲染器：本机 Chrome、版本检查与沙箱（原文件已备份；不修改全局 skill）');
   const voiceRepair = upgradeVoice(dir);
   if (voiceRepair.changed) say('✓ 已升级项目配音脚本：缓存命中时不加载模型（原文件已备份）');
+  const timelineRepair = upgradeTimeline(dir);
+  if (timelineRepair.changed) say('✓ 已升级项目时间轴解析：非场景 ## 附录不再串入旁白（原文件已备份）');
   /* 建完项目直接把配音引擎换成 edge-tts。
    *
    * 为什么放在 new 里而不是留给用户手动跑：本机已经不用 Kokoro（离线权重早删了，
@@ -543,6 +553,14 @@ async function cmdBuild() {
   if (fs.existsSync(scriptFile)) {
     const issue = scriptNumberingIssue(fs.readFileSync(scriptFile, 'utf8'));
     if (issue) die(issue);
+  }
+  const syncCheck = checkProjectSceneSync(project);
+  if (!syncCheck.ok) {
+    die('声画同步静态校验未通过：\n  ' + syncCheck.errors.map(e => e.message).join('\n  '));
+  }
+  if (syncCheck.warnings.length) {
+    say('⚠ 声画同步风险提示（建议改用 VH_FILM.sceneCue(root, ...) 动态锚定）：');
+    for (const w of syncCheck.warnings.slice(0, 6)) say('  · ' + w.message);
   }
   const metadata = normalizeScriptMetadata(project);
   if (metadata.changed) say('✓ 仅规范化 脚本.md 主体字段的 Markdown 格式（主体名称/多主体顺序未改）；原稿备份：' + metadata.backup_path);
@@ -745,12 +763,39 @@ async function cmdBuild() {
     say(densityReport(dr));
   }
   // 不能只检查完整的 SUBS：旧断行器会在显示时悄悄删掉后半句。
+  // 与停稳帧快检共用同一个 Chromium 页面会话，避免单次 build 连续冷启两次浏览器。
   const { reviewSubtitles } = await import('./lib/subtitle-review.mjs');
-  const subsReview = await reviewSubtitles(project);
-  fs.mkdirSync(path.join(project, 'out'), { recursive: true });
-  fs.writeFileSync(path.join(project, 'out', 'subtitle-review.json'), JSON.stringify(subsReview, null, 2));
-  if (!subsReview.ok) die('字幕实际显示未通过（截字/隐藏/越界），见 out/subtitle-review.json；不将此生成记为成功');
-  say(`✓ 字幕实际显示：${subsReview.cues} 句 / ${subsReview.probes} 个采样，文字完整且未裁切（非人工听检）`);
+  let buildSession = null;
+  try {
+    if (!diagnostics) {
+      const { openMeasurementPage } = await import('./lib/measurement-page.mjs');
+      buildSession = await openMeasurementPage(path.join(project, 'scene.html'));
+    }
+    const subsReview = await reviewSubtitles(project, { session: buildSession });
+    fs.mkdirSync(path.join(project, 'out'), { recursive: true });
+    fs.writeFileSync(path.join(project, 'out', 'subtitle-review.json'), JSON.stringify(subsReview, null, 2));
+    if (!subsReview.ok) {
+      if (buildSession) { await buildSession.close().catch(() => {}); buildSession = null; }
+      die('字幕实际显示未通过（截字/隐藏/越界），见 out/subtitle-review.json；不将此生成记为成功');
+    }
+    say(`✓ 字幕实际显示：${subsReview.cues} 句 / ${subsReview.probes} 个采样，文字完整且未裁切（非人工听检）`);
+    if (!diagnostics) {
+      // 默认 content-first 模式：每场 1 个停稳帧秒级硬伤快检（不写审校文件，仅命中重叠/越界/裁切时告警）
+      try {
+        const { runVisualFastGuard, hardVisualFindings } = await import('./lib/visual-fast-guard.mjs');
+        const fast = await runVisualFastGuard(project, { session: buildSession });
+        const hard = hardVisualFindings(fast);
+        if (hard.length) {
+          say(`⚠ 停稳帧硬伤快检发现 ${hard.length} 处文字重叠/越界/裁切（正式渲染将阻断，建议先修 scenes.src.js）：`);
+          for (const f of hard.slice(0, 8)) say(`  · S${f.scene || '?'} @ ${f.t?.toFixed(2) || '?'}s [${f.kind}] ${f.msg}`);
+          if (hard.length > 8) say(`  …（共 ${hard.length} 处，运行 vh visual-fast 查看全部）`);
+          say('  修法：纵向堆叠文字优先改用 VH_LAYOUT.flow(root, { x, y, w, bottom, gap })，避免固定 y 坐标碰撞。');
+        }
+      } catch (e) { say('⚠ 停稳帧硬伤快检未完成（正式渲染会再次校验）：' + e.message); }
+    }
+  } finally {
+    if (buildSession) await buildSession.close().catch(() => {});
+  }
   // 记账：只记 build 用的输入指纹（场景内容基线在 render 写）
   saveState(project, {
     genStamp: {
@@ -882,11 +927,17 @@ async function cmdRender(extra = []) {
   assertVideoFormat(project);
   const formatForBudget = (await import('./lib/video-format.mjs')).videoFormatState(project);
   const settings = renderSettings({ ...pipelineOptions(), width: formatForBudget.width || 1920, height: formatForBudget.height || 1080 });
-  const budget = renderBudget({ duration: currentArtifactInputs(project).timelineDur, settings, freeBytes: diskObservation(project).freeBytes });
+  const sceneFile = path.join(project, 'scene.html');
+  // Capacity estimation only needs the duration. Strong input checks below
+  // still read and fingerprint the project at the render boundaries.
+  let budgetDuration = null;
+  try { ({ duration: budgetDuration } = parseSceneRanges(fs.readFileSync(sceneFile, 'utf8'))); } catch {}
+  const budget = renderBudget({ duration: budgetDuration, settings, freeBytes: diskObservation(project).freeBytes });
   if (!budget.ok) die(budgetReport(budget));
   const forceAll = has('all') || extra.includes('--all');
   const s = await snapshot(project);
-  if (durationMeasurementRequired(project)) {
+  const requiresMeasurement = durationMeasurementRequired(project);
+  if (requiresMeasurement) {
     /* ⚠ 这里不能只说"必须先 measure"：模板项目（没有 脚本.md）永远 measure 不出有效 timing，
        用户会被这条提示困住（真实事故：新建项目直接渲染，只看到"必须先 measure"，
        照做之后仍然被拦，因为 measure 找不到 脚本.md）。
@@ -900,16 +951,19 @@ async function cmdRender(extra = []) {
       die(`正式视频必须先 vh measure 实测配音，再正式渲染；不限片长也不能把估算时长作为放行依据${why}`);
     }
     assertDurationLimit(project, s.timing.total, '配音实测');
-    assertDurationLimit(project, currentArtifactInputs(project).timelineDur, '渲染时间轴');
   }
   const name = getArg('name', 'video');
   // Ordinary and automated checks must both apply to the exact inputs later
   // rendered. A successful check followed by an edit is not a current pass.
   const qualityInputs = currentArtifactInputs(project);
+  if (requiresMeasurement) assertDurationLimit(project, qualityInputs.timelineDur, '渲染时间轴');
   let standardTiming = false;
   try { standardTiming = JSON.parse(fs.readFileSync(path.join(project, 'timing.json'), 'utf8')).schemaVersion === 1; } catch {}
   const qualityProfile = has('audit') ? 'strict' : workflow.qualityProfile;
   let strictReview = null;
+  /* 旧版（非自动）项目：字幕/运行检查与停稳帧快检共用同一个 Chromium 页面会话，
+   * 避免单次 render 连续冷启两次浏览器；判定顺序、实测采样和报错内容完全不变。 */
+  let sharedCheckSession = null;
   if (automation.enabled || standardTiming) {
     if (automation.enabled && name !== 'video') die('自动制作仅为主成片登记技术质量回执；备用输出请使用普通模式');
     strictReview = await checkProductionQuality(project, 'pre-render', qualityProfile);
@@ -967,15 +1021,48 @@ async function cmdRender(extra = []) {
   } else {
     // Legacy non-automatic projects still need runtime/resource/subtitle health,
     // but no composition or contrast-policy audit before producing a first cut.
+    const { openMeasurementPage } = await import('./lib/measurement-page.mjs');
     const { reviewSubtitles } = await import('./lib/subtitle-review.mjs');
-    const { assetInputs } = await import('./lib/asset-inputs.mjs');
-    const assets = assetInputs(project);
-    if (assets.issues.length) die('制作资源无效：' + assets.issues.slice(0, 4).join('；'));
+    if (qualityInputs.assetIssues.length) die('制作资源无效：' + qualityInputs.assetIssues.slice(0, 4).join('；'));
     let review;
-    try { review = await reviewSubtitles(project, { requireSubtitles: fs.existsSync(path.join(project, '脚本.md')) }); }
-    catch (error) { die('检查执行失败：画面运行/字幕检查未完成：' + error.message); }
-    if (!review.ok) die('检查执行失败：运行或字幕实际显示无效：' + JSON.stringify([...review.errors, ...review.failures].slice(0, 6)));
+    try {
+      sharedCheckSession = await openMeasurementPage(path.join(project, 'scene.html'));
+      review = await reviewSubtitles(project, { requireSubtitles: fs.existsSync(path.join(project, '脚本.md')), session: sharedCheckSession });
+    } catch (error) {
+      if (sharedCheckSession) { await sharedCheckSession.close().catch(() => {}); sharedCheckSession = null; }
+      die('检查执行失败：画面运行/字幕检查未完成：' + error.message);
+    }
+    if (!review.ok) {
+      await sharedCheckSession.close().catch(() => {}); sharedCheckSession = null;
+      die('检查执行失败：运行或字幕实际显示无效：' + JSON.stringify([...review.errors, ...review.failures].slice(0, 6)));
+    }
     say('✓ 画面运行、资源与字幕技术检查通过；未执行可选版式/对比度审核');
+  }
+  if (!workflow.visualAudit && !has('audit')) {
+    // content-first 默认停稳帧硬伤闸门：仅阻断明确几何硬伤（文字重叠/组件碰撞/裁切/越界/压字幕），不触碰审校/对比度策略
+    const { runVisualFastGuard, hardVisualFindings } = await import('./lib/visual-fast-guard.mjs');
+    let fast;
+    const fastStart = performance.now();
+    try { fast = await runVisualFastGuard(project, { session: sharedCheckSession }); }
+    catch (error) {
+      if (sharedCheckSession) { await sharedCheckSession.close().catch(() => {}); sharedCheckSession = null; }
+      die('检查执行失败：停稳帧硬伤快检未完成，未开始渲染：' + error.message);
+    } finally {
+      if (sharedCheckSession) { await sharedCheckSession.close().catch(() => {}); sharedCheckSession = null; }
+    }
+    const hard = hardVisualFindings(fast);
+    recordPerformance(project, { kind: 'check', stage: 'visual-fast', elapsedMs: performance.now() - fastStart, ok: Boolean(fast.sampled) && hard.length === 0 });
+    if (!fast.sampled) die('检查执行失败：停稳帧硬伤快检未完成，未开始渲染：' + (fast.note || '无有效采样'));
+    if (hard.length) {
+      if (!has('allow-layout-issues')) {
+        say(`✗ 停稳帧硬伤快检未通过，已阻止渲染（${hard.length} 处硬伤，每场 1 帧，共 ${fast.sampled} 帧）：`);
+        for (const f of hard.slice(0, 12)) say(`  · S${f.scene || '?'} @ ${f.t?.toFixed(2) || '?'}s [${f.kind}] ${f.msg}`);
+        if (hard.length > 12) say(`  …（共 ${hard.length} 处，运行 vh visual-fast 查看全部）`);
+        say('  修法：纵向堆叠文字改用 VH_LAYOUT.flow(root, { x, y, w, bottom, gap })，调整 scenes.src.js 后重跑 vh build 再渲染。');
+        die('停稳帧硬伤快检发现文字重叠/越界/裁切/组件碰撞，未开始渲染；修完后重试');
+      }
+      say(`⚠ 已按 --allow-layout-issues 放行 ${hard.length} 处停稳帧版式硬伤。`);
+    }
   }
   const jobs = settings.jobs;
   say(budgetReport(budget));
@@ -1035,9 +1122,8 @@ async function cmdRender(extra = []) {
   const changedNow = prevBodies && prevBodies.length === bodiesNow.length
     ? bodiesNow.map((h, i) => (h !== prevBodies[i] ? i + 1 : null)).filter(Boolean)
     : null;
-  const rangesNow = [...sceneSrcNow.matchAll(/addScene\(\s*([\d.]+)\s*,\s*([\d.]+)/g)].map(m => [+m[1], +m[2]]);
-  const sharedAt = sceneSrcNow.indexOf('const scenes = [];');
-  const sharedNow = sharedAt > 0 ? fnv1a(sceneSrcNow.slice(0, sharedAt + 'const scenes = [];'.length)) : null;
+  const rangesNow = parseSceneRanges(sceneSrcNow).ranges;
+  const sharedNow = sharedFingerprint(sceneSrcNow);
   const rangesMatch = baseline && JSON.stringify(baseline.ranges) === JSON.stringify(rangesNow);
   const sharedMatch = baseline && baseline.shared === sharedNow;
   const assetsMatch = baseline?.artifact?.sourceHashes?.['local-assets'] === currentArtifactInputs(project).sourceHashes['local-assets'];
@@ -1248,34 +1334,40 @@ async function cmdStills() {
   let preview;
   try {
     const { openPreviewPage } = await import('./lib/preview-page.mjs');
+    const sceneUrl = pathToFileURL(path.join(project, 'scene.html')).href;
     preview = await openPreviewPage(path.join(project, 'scene.html'));
-    const { page } = preview;
+    const { page, browser, width, height } = preview;
 
-    // --at 3,7.5,11：按时间点截图（验证运镜中段，而不是只截每场中点）
     const atArg = getArg('at', '');
     atList = atArg ? atArg.split(',').map(x => +x).filter(n => Number.isFinite(n)) : null;
-    if (atList) {
-      for (const t of atList) {
-        await page.evaluate(tt => window.renderAt(tt), t);
-        await page.waitForTimeout(40);
-        await page.screenshot({
-          path: path.join(outDir, `t-${String(t).replace('.', '_')}.jpg`),
-          type: 'jpeg', quality: 88, animations: 'disabled',
-        });
-      }
-      count = atList.length;
+    const jobs = atList
+      ? atList.map(t => ({ t, file: path.join(outDir, `t-${String(t).replace('.', '_')}.jpg`) }))
+      : s.scenes.map(sc => ({ t: Math.round(((sc.start + sc.end) / 2) * 10) / 10, file: path.join(outDir, `s-${String(sc.i).padStart(2, '0')}.jpg`) }));
+    const captureOn = async (p, job) => {
+      await p.evaluate(t => { window.renderAt(t); return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); }, job.t);
+      await p.screenshot({ path: job.file, type: 'jpeg', quality: 88, animations: 'disabled' });
+    };
+    const poolSize = Math.min(4, jobs.length);
+    if (poolSize <= 1 || !browser) {
+      for (const job of jobs) await captureOn(page, job);
     } else {
-      for (const sc of s.scenes) {
-        const mid = Math.round(((sc.start + sc.end) / 2) * 10) / 10;
-        await page.evaluate(t => window.renderAt(t), mid);
-        await page.waitForTimeout(40);
-        await page.screenshot({
-          path: path.join(outDir, `s-${String(sc.i).padStart(2, '0')}.jpg`),
-          type: 'jpeg', quality: 88, animations: 'disabled',
+      const pages = [page];
+      for (let i = 1; i < poolSize; i++) {
+        const extra = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
+        await extra.goto(sceneUrl);
+        await extra.evaluate(async () => {
+          await document.fonts.ready;
+          if (window.__ready) await window.__ready;
+          else if (window.VH_UI?.assetsReady) await window.VH_UI.assetsReady({ strict: true, timeout: 12000 });
         });
+        pages.push(extra);
       }
-      count = s.scenes.length;
+      let next = 0;
+      await Promise.all(pages.map(async p => {
+        while (next < jobs.length) await captureOn(p, jobs[next++]);
+      }));
     }
+    count = jobs.length;
   } finally {
     // 出错也要关：否则一次异常就留一堆无头 Chromium
     if (preview) await preview.close();
@@ -1327,9 +1419,9 @@ async function cmdGo() {
     const mustFull = /整片|旧分段/.test(after.stale.render || '');
     if (mustFull) say(`\n⚠ ${after.stale.render}\n  → 本次强制整片重渲（不走增量）`);
     await cmdRender(mustFull ? ['--all'] : []);
+    after = await snapshot(project);
   } else say('✓ out/video.mp4 是新的，跳过渲染');
 
-  after = await snapshot(project);
   const explicitMix = ['voice', 'speed', 'bgm', 'sfx', 'bgmvol', 'sfxvol', 'no-cache'].some(has);
   if (after.stale.voice || explicitMix) await cmdVoice();
   else say('✓ out/video-voice.mp4 是新的，跳过配音');
@@ -1447,11 +1539,25 @@ async function cmdPreview() {
     usePort++;
   }
   if (usePort !== port) say(`（${port} 被占用，改用 ${usePort}）`);
-  startServer(project, usePort);
+  const server = startServer(project, usePort);
   port = usePort;
   say(`\n预览页 → http://127.0.0.1:${port}/   (Ctrl+C 停止)`);
   say('页内可：直接播放 scene.html（不用渲染）、逐句对照脚本、看分镜静帧、看成片 MP4');
   if (has('open') && process.platform === 'darwin') spawn('open', [`http://127.0.0.1:${port}/`], { stdio: 'ignore' });
+  let shuttingDown = false;
+  const shutdown = (code = 0) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    say('\n正在关闭工作台并清理后台任务…');
+    const guard = setTimeout(() => process.exit(code), 5000);
+    guard.unref?.();
+    Promise.resolve(server?.shutdown?.({ cancelTasks: true }))
+      .catch(() => {})
+      .finally(() => { clearTimeout(guard); process.exit(code); });
+  };
+  process.once('SIGINT', () => shutdown(130));
+  process.once('SIGTERM', () => shutdown(143));
+  process.once('SIGHUP', () => shutdown(129));
   await new Promise(() => {});   // 前台驻留
 }
 
@@ -1555,24 +1661,46 @@ async function cmdJitter() {
   const W = await page.evaluate(() => window.W || 1920);
   const H = await page.evaluate(() => window.H || 1080);
   if (W !== 1920 || H !== 1080) await page.setViewportSize({ width: W, height: H });
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vh-jitter-'));
+  const { decodePng } = await import('./lib/contrast-rendered.mjs');
+  let tmp = null;
   let bad = 0;
   say(atArg
     ? `停稳校验：${pairs.length} 对，t vs t+${gap}s —— 停稳段两帧应逐像素相同（promo-film 口径）`
     : `确定性校验：同一时刻渲两次 —— 两帧应逐像素相同（抖 = 残留 CSS 动画或非纯函数画面）`);
   for (let i = 0; i < pairs.length; i++) {
     const [a, b] = pairs[i];
-    const fa = path.join(tmp, `a${i}.png`), fb = path.join(tmp, `b${i}.png`);
-    const shot = async (t, f) => {
-      await page.evaluate(t2 => window.renderAt(Math.round(t2 * 30) / 30), t);
-      await page.waitForTimeout(60);
-      await page.screenshot({ path: f, type: 'png', animations: 'disabled' });
+    const shot = async t => {
+      await page.evaluate(t2 => {
+        window.renderAt(Math.round(t2 * 30) / 30);
+        return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      }, t);
+      return page.screenshot({ type: 'png', animations: 'disabled' });
     };
-    await shot(a, fa); await shot(b, fb);
-    const r = spawnSync('ffmpeg', ['-loglevel', 'info', '-i', fa, '-i', fb,
-      '-filter_complex', 'psnr', '-f', 'null', '-'], { encoding: 'utf8' });
-    const m = /PSNR.*?average:([\d.]+|inf|nan)/i.exec((r.stderr || '') + (r.stdout || ''));
-    const psnr = m ? m[1] : '?';
+    const bufA = await shot(a), bufB = await shot(b);
+    let psnr = '?';
+    if (bufA.equals(bufB)) {
+      psnr = 'inf';
+    } else {
+      const imgA = decodePng(bufA), imgB = decodePng(bufB);
+      if (imgA && imgB && imgA.width === imgB.width && imgA.height === imgB.height && imgA.channels === imgB.channels) {
+        let sumSq = 0;
+        const ch = imgA.channels, nPx = imgA.width * imgA.height, dA = imgA.data, dB = imgB.data;
+        for (let p = 0; p < nPx; p++) {
+          const o = p * ch;
+          const dr = dA[o] - dB[o], dg = dA[o + 1] - dB[o + 1], db = dA[o + 2] - dB[o + 2];
+          sumSq += dr * dr + dg * dg + db * db;
+        }
+        psnr = sumSq === 0 ? 'inf' : (10 * Math.log10((255 * 255) / (sumSq / (nPx * 3)))).toFixed(2);
+      } else {
+        tmp ||= fs.mkdtempSync(path.join(os.tmpdir(), 'vh-jitter-'));
+        const fa = path.join(tmp, `a${i}.png`), fb = path.join(tmp, `b${i}.png`);
+        fs.writeFileSync(fa, bufA); fs.writeFileSync(fb, bufB);
+        const r = spawnSync('ffmpeg', ['-loglevel', 'info', '-i', fa, '-i', fb,
+          '-filter_complex', 'psnr', '-f', 'null', '-'], { encoding: 'utf8' });
+        const m = /PSNR.*?average:([\d.]+|inf|nan)/i.exec((r.stderr || '') + (r.stdout || ''));
+        psnr = m ? m[1] : '?';
+      }
+    }
     const ok = psnr === 'inf' || parseFloat(psnr) >= 60;
     const label = atArg ? `${a}s vs ${b.toFixed(2)}s` : `第 ${s.scenes[i] ? s.scenes[i].i : '?'} 场 ${a.toFixed(1)}s`;
     const fix = atArg
@@ -1582,7 +1710,7 @@ async function cmdJitter() {
     if (!ok) bad++;
   }
   await browser.close();
-  fs.rmSync(tmp, { recursive: true, force: true });
+  if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
   if (bad) { say(`\n✗ ${bad} 对未通过。修法见 references/quality.md。`); process.exit(1); }
   say('\n✓ 全部通过');
 }
@@ -1920,6 +2048,25 @@ async function cmdScriptPacing() {
   if (has('strict') && !res.ok) process.exit(1);
   return res;
 }
+async function cmdHumanize() {
+  const project = resolveProject(getArg('dir', ''));
+  const { analyzeHumanize, report } = await import('./lib/humanize-check.mjs');
+  const res = analyzeHumanize(project);
+  console.log(has('json') ? JSON.stringify(res, null, 2) : report(res));
+  if (has('strict') && !res.ok) process.exit(1);
+  return res;
+}
+async function cmdScriptCheck() {
+  const project = resolveProject(getArg('dir', ''));
+  const { runScriptCheck, formatScriptCheck } = await import('./lib/script-check.mjs');
+  const res = runScriptCheck(project);
+  console.log(has('json') ? JSON.stringify(res, null, 2) : formatScriptCheck(res, {
+    maxP1: has('all') ? Infinity : Number(getArg('max-p1', 10)) || 10,
+    maxPending: has('all') ? Infinity : Number(getArg('max-pending', 5)) || 5,
+  }));
+  if (has('strict') && !res.ok) process.exit(1);
+  return res;
+}
 async function cmdScriptReview() {
   const project = resolveProject(getArg('dir', ''));
   const { runScriptReview, formatReviewMarkdown, resolveReviewModel } = await import('./lib/script-review.mjs');
@@ -1935,7 +2082,14 @@ async function cmdScriptReview() {
       say(`→ 正在以干净上下文独立校对脚本（模型 ${picked.model}，约 15–60 秒）…`);
     } catch {}
   }
-  const res = await runScriptReview(project, { model: explicit, contentProfile });
+  const res = await runScriptReview(project, {
+    model: explicit,
+    contentProfile,
+    skipOnLocalHard: has('preflight'),
+    reuseCache: has('reuse-cache') || has('cache'),
+    force: has('force'),
+    compactScript: has('compact'),
+  });
   if (has('json')) console.log(JSON.stringify(res, null, 2));
   else {
     console.log(formatReviewMarkdown(res));
@@ -2257,9 +2411,22 @@ async function cmdBrief() {
 /* cost —— 运行统计（步数 / 动作 / 轮次；不编造金额）                     */
 /* =================================================================== */
 async function cmdCost() {
+  const { analyze, report, analyzeSummary, reportSummary } = await import('./lib/cost.mjs');
+  if (has('summary')) {
+    const rootArg = getArg('root', '');
+    const root = rootArg ? path.resolve(rootArg) : HERE;
+    const last = Math.max(1, Number(getArg('last', '10')) || 10);
+    const since = getArg('since', '') || null;
+    const res = analyzeSummary(root, { last, since });
+    if (has('json')) console.log(JSON.stringify(res, null, 2));
+    else say(reportSummary(res));
+    return res;
+  }
   const project = resolveProject(getArg('dir', ''));
-  const { analyze, report } = await import('./lib/cost.mjs');
-  say(report(analyze(project)));
+  const res = analyze(project);
+  if (has('json')) console.log(JSON.stringify(res, null, 2));
+  else say(report(res));
+  return res;
 }
 
 /* =================================================================== */
@@ -2358,14 +2525,15 @@ async function cmdCover() {
   const project = resolveProject(getArg('dir', ''));
   const { render } = await import('./lib/cover.mjs');
   const r = await render(project, { at: has('at') ? Number(getArg('at', NaN)) : null,
-    main: getArg('main', ''), sub: getArg('sub', ''), brand: getArg('brand', ''), style: getArg('style', 'editorial') });
+    bg: getArg('bg', ''), main: getArg('main', ''), sub: getArg('sub', ''),
+    brand: getArg('brand', ''), style: getArg('style', 'editorial') });
   if (!r.ok) die(r.error);
   say(`✓ 封面已生成（${r.style === 'frame' ? '预览画面 ' + r.frameAt + 's 处作底图' : '三种比例独立排版，不依赖成片'}）`);
   say(`  标题：${r.copy.main}`);
   if (r.copy.sub) say(`  副标：${r.copy.sub}`);
   say('');
   for (const m of r.made) say(`  ${m.w}×${m.h}  ${m.ratio.padEnd(6)} ${m.label}  → ${path.relative(process.cwd(), m.file)}`);
-  say('\n请实际查看三种比例及 thumb-*.png（320px）；生成不等于审阅。显式使用正文底图：vh cover --style frame --at <秒>');
+  say('\n请实际查看三种比例及 thumb-*.png（320px）；生成不等于审阅。显式使用正文底图：vh cover --style frame --at <秒>，或用 --bg <项目内静帧> 指一张不带字的底图');
 }
 
 /* =================================================================== */
@@ -2708,7 +2876,7 @@ async function cmdAsk() {
   const task = composeTask({
     project, repo: HERE, mode, message: raw,
     policyNote: workflowPrompt(project),
-    contentProfile: resolvedProfile.profile,
+    contentProfile: resolvedProfile.source === 'inferred' ? '' : resolvedProfile.profile,
     checkedAt: resolvedProfile.checkedAt,
   });
   const logPath = path.join(project, 'out', '.vh-chat.log');
@@ -2938,8 +3106,8 @@ async function cmdStop() {
     say(`找到 ${found.length} 个：`);
     for (const f of found) say(`  端口 ${f.port}  PID ${f.pid}  ${f.cmd.slice(0, 60)}`);
     const ids = found.map(f => f.pid).join(' ');
-    spawnSync('/bin/zsh', ['-lc', `kill ${ids} 2>/dev/null; sleep 1; kill -9 ${ids} 2>/dev/null; true`]);
-    await new Promise(r2 => setTimeout(r2, 900));
+    spawnSync('/bin/zsh', ['-lc', `kill ${ids} 2>/dev/null; for i in 1 2 3 4; do sleep 1; kill -0 ${ids} 2>/dev/null || exit 0; done; kill -9 ${ids} 2>/dev/null; true`]);
+    await new Promise(r2 => setTimeout(r2, 500));
   }
 
   // 复查：只说「还有没有在监听」；浏览器残留的连接不算没关掉
@@ -2984,6 +3152,11 @@ async function cmdRm() {
   const abs = path.resolve(target);
   if (!fs.existsSync(path.join(abs, 'PROJECT.json'))) die(`${abs} 不是视频项目（没有 PROJECT.json），拒绝删除`);
   if (has('purge') && !has('yes')) die('彻底删除会永久移除成片、脚本、素材和依据；确认范围后使用 --purge --yes，未删除任何文件');
+  const activeTask = taskStatus(abs);
+  if (activeTask.running || activeTask.orphanRunning || activeTask.cancelling) {
+    if (!has('force')) die('项目仍在制作或取消中，拒绝直接删除（避免后台任务继续残留）；请先取消任务，或加 --force 先取消后台任务再删除');
+    await cancelTaskProcesses(abs, { taskId: activeTask.taskId, attemptId: activeTask.attemptId });
+  }
   const { stripProjectCaches } = await import('./lib/disk-hygiene.mjs');
   // 渲染帧/TTS 缓存可由源文件重建：删除项目时先清掉，不把几 GB 搬进回收站。
   const cleaned = stripProjectCaches(abs, { keepSeg: false });
@@ -3367,7 +3540,9 @@ const commands = {
   adopt: cmdAdopt,
   'author-check': cmdAuthorCheck,
   'visual-fast': cmdVisualFast,
+  'script-check': cmdScriptCheck,
   'script-pacing': cmdScriptPacing,
+  humanize: cmdHumanize,
   'script-review': cmdScriptReview,
   'content-review': cmdContentReview,
   automation: cmdAutomation, workflow: cmdWorkflow, runner: cmdRunner, schedule: cmdSchedule, quality: cmdQuality,
@@ -3382,8 +3557,10 @@ const commands = {
 const helpUsage = {
   'author-check': 'author-check [--kind script|clarity] [--show] [--terms "…"] [--json]  复用当前版本的完整作者检查；失败/待核不变，不调用模型，不影响出片缓存',
   'visual-fast': 'visual-fast [--strict] [--json]       每场 1 个停稳帧秒级硬伤快检（越界/压字幕/裁切/重叠/白屏）；不替代人工审片',
-  'script-pacing': 'script-pacing [--strict] [--json]     纯确定性口播与场长节奏体检（开场长句/超长单场/句级锚点风险）',
-  'script-review': 'script-review [--model <p/m>] [--strict] [--json]  干净上下文单轮轻量文稿审校（听得懂/因果/口径/呼应；支持 VH_REVIEW_MODEL 分层）',
+  'script-check': 'script-check [--strict] [--json]       一次合并跑完 clarity + humanize + pacing 的高信噪比确定性体检（零 LLM）',
+  'script-pacing': 'script-pacing [--strict] [--json]     纯确定性口播与场长节奏体检（开场长句/超长单场/微场过碎/占位场）',
+  humanize: 'humanize [--strict] [--json]          纯确定性口播去 AI 味、去翻译腔、去容器词与短字幕体检',
+  'script-review': 'script-review [--preflight] [--model <p/m>] [--strict] [--json]  干净上下文单轮轻量文稿审校（--preflight 在本地有 P0 硬伤时零成本短路）',
   'content-review': 'content-review [--strict] [--independent [--max-output-tokens N] [--full] | --async [--full] | --record <JSON>]  用户主动选用的可选模型审稿，非默认制作步骤；--async 后台跑，--full 忽略增量；--record 仅旧契约；不是人工发布通过',
   automation: 'automation [--enable|--disable] [--max-repairs 0..5]  配置无人值守制作（不调用模型）',
   workflow: 'workflow [--profile content-first|audited] [--json]  内容优先（默认）或主动审校；不启用模型审稿',
@@ -3399,6 +3576,7 @@ const helpUsage = {
   'voice-sample': `voice-sample [--list] [--lines 1,4] [--voice ${DEFAULT_NARRATION.voice}] [--speed ${DEFAULT_NARRATION.speed}]  脚本级发音小样（新项目采用所选默认；旧项目沿用原参数；未试听）`,
   'review-status': 'review-status [--json]               核对当前审阅声明、证据指纹与待核事实',
   performance: 'performance [--json]                 真实CLI/模型请求/子步骤耗时；报告不运行制作或模型',
+  cost: 'cost [--summary [--last N] [--since ISO]] [--json]  单项目用量或跨视频端到端资源汇总（项目清理后仍可查；不调用模型）',
   'review-init': 'review-init [--snapshot] [--force]    建人工清单或待审 JSON 快照；不批准审阅',
   cover: 'cover [--style editorial|frame] [--at 秒] [--brand 名称]  三比例封面及320px缩略图',
   render: 'render [--scenes 1,2] [--all] [--hq] [--jobs 1..32]  安全增量；并发受 CPU/内存约束',

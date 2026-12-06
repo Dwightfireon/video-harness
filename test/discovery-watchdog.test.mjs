@@ -88,9 +88,9 @@ test('提示词给出检索硬上限与单 URL 只读一次，避免无限扩张
   const prompt = researchPrompt({ target: { id: 'investigate', topic: '本地模型' }, date: '2026-11-09' });
   assert.match(prompt, new RegExp(`最多 ${DISCOVERY_CAPS.searches} 次 websearch`));
   assert.match(prompt, new RegExp(`最多 ${DISCOVERY_CAPS.fetches} 次 webfetch`));
-  assert.match(prompt, /同一地址只读一次/);
-  assert.match(prompt, new RegExp(`timeout 固定用 ${DISCOVERY_CAPS.fetchTimeoutSeconds} 秒`));
-  assert.match(prompt, /用满一半预算还没拿到可用材料时，直接按已有材料收尾/);
+  assert.match(prompt, /同一 URL 无论成败绝不重复读取/);
+  assert.match(prompt, new RegExp(`webfetch timeout 固定 ${DISCOVERY_CAPS.fetchTimeoutSeconds} 秒`));
+  assert.match(prompt, /用满一半预算仍无可用材料时如实返回 insufficient 或 reframe/);
   /* 下限仍然保留：不能因为加预算就把"至少两个查询"删掉。 */
   assert.match(prompt, /至少完成两个不同查询/);
 });

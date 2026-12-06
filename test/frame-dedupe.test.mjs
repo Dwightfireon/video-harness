@@ -68,7 +68,7 @@ import { frameIsComplete, resumableFrames } from '../lib/frame-dedupe.mjs';
 
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, 7), Buffer.from([0xff, 0xd9])]);
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 1),
-  Buffer.from([0, 0, 0, 0]), Buffer.from('IEND', 'latin1')]);
+  Buffer.from([0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82])]);
 
 test('只有带完整结束标记的帧才算完成，截断/空文件必须重渲', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vh-resume-'));

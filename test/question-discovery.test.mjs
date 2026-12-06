@@ -43,18 +43,22 @@ test('pure prompt boundary retains named exports; focused research has no materi
   assert.match(prompt, /至少完成两个不同查询/);
   assert.match(prompt, /一个检查待核前提/); assert.match(prompt, /另一个.*机制.*相反证据/);
   assert.match(prompt, /没有明确时限就不设置默认日期窗口/);
-  assert.match(prompt, /长期问题可以使用旧研究或 evergreen/);
+  assert.match(prompt, /机制与长期问题 evergreen 及观点思辨 opinion 可使用旧研究或长期材料/);
   assert.match(prompt, /不追求穷尽网络或做全站核查/);
   for (const field of ['kind', 'sources', 'evidence', 'quote', 'supports', 'publishedAt', 'publicationQuote', 'eventDate', 'eventQuote', 'researchAssessment']) assert.ok(prompt.includes(`"${field}"`), field);
   assert.match(prompt, /至少40字\/字符/);
   assert.match(prompt, /insufficient\/reframe 可只返回 researchAssessment/);
-  assert.match(prompt, /完成检索和原文匹配都不等于事实已获核证/);
+  assert.match(prompt, /仍非事实核证/);
+  assert.match(prompt, /不等于事实核证/);
   assert.match(prompt, new RegExp(`最多 ${DISCOVERY_CAPS.searches} 次 websearch`));
   assert.match(prompt, new RegExp(`最多 ${DISCOVERY_CAPS.fetches} 次 webfetch`));
   assert.match(prompt, /合计不超过 12 次/);
-  assert.match(prompt, new RegExp(`timeout 固定用 ${DISCOVERY_CAPS.fetchTimeoutSeconds} 秒`));
+  assert.match(prompt, new RegExp(`webfetch timeout 固定 ${DISCOVERY_CAPS.fetchTimeoutSeconds} 秒`));
   const source = fs.readFileSync(new URL('../lib/discovery-prompts.mjs', import.meta.url), 'utf8');
-  assert.doesNotMatch(source, /import\s|node:|spawn\(|readSchedule|writeSchedule|readFileSync|fetch\(/);
+  assert.doesNotMatch(source, /node:|spawn\(|readSchedule|writeSchedule|readFileSync|fetch\(/);
+  for (const m of source.matchAll(/import\s+[^'"]+from\s+['"]([^'"]+)['"]/g)) {
+    assert.equal(m[1], './topic-dedup.mjs', 'only pure helper import allowed: ' + m[1]);
+  }
   const runner = fs.readFileSync(new URL('../lib/discovery.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(runner, /materialPrompt|按材料选择|排序推荐|近期检索通常先看/);
 });
@@ -118,7 +122,8 @@ test('default questions persist without any web tools/evidence and reject enqueu
 test('recent mode enables capped websearch-only ideation while still requiring explicit research before enqueue', async t => {
   const websearch = i => ({ type: 'tool_use', part: { tool: 'websearch', state: { status: 'completed', input: { query: 'ChatGPT recent ' + i }, output: 'summary ' + i } } });
   const { root, set, calls } = fixture(t, { questions: [websearch(1), websearch(2), text([question('ChatGPT 这周更新了什么实用功能？')])] });
-  const result = await discoverTopics(root, { query: 'ChatGPT', mode: 'recent' });
+  const noIntel = { fetchIntel: async () => [], fetchSearchIntel: async () => [] };
+  const result = await discoverTopics(root, { query: 'ChatGPT', mode: 'recent', ...noIntel });
   assert.equal(result.ok, true, result.reason);
   assert.equal(result.results.length, 1);
   assert.equal(result.results[0].mode, 'recent');
@@ -133,19 +138,19 @@ test('recent mode enables capped websearch-only ideation while still requiring e
   assert.match(describeJob({ state: 'running', operation: 'questions', mode: 'recent', startedAt: Date.now() }).text, /轻联网/);
 
   set({ questions: [websearch(1), websearch(2), websearch(3), websearch(4), text([question('超限问题')])] });
-  const capped = await discoverTopics(root, { query: 'ChatGPT', mode: 'recent' });
+  const capped = await discoverTopics(root, { query: 'ChatGPT', mode: 'recent', ...noIntel });
   assert.equal(capped.ok, false);
   assert.equal(capped.aborted, 'budget');
   assert.match(capped.reason, /轻搜次数超过上限/);
 
   set({ questions: [{ type: 'tool_use', part: { tool: 'webfetch', state: { status: 'completed', input: { url: 'https://source.test/a' }, output: 'body' } } }, text([question('违禁抓全文')])] });
-  const fetched = await discoverTopics(root, { query: 'ChatGPT', mode: 'recent' });
+  const fetched = await discoverTopics(root, { query: 'ChatGPT', mode: 'recent', ...noIntel });
   assert.equal(fetched.ok, false);
   assert.equal(fetched.aborted, 'budget');
   assert.match(fetched.reason, /不允许读取原文/);
 
   set({ questions: [text([])] });
-  const noSearch = await discoverTopics(root, { query: 'AI最近发展情况', mode: 'recent' });
+  const noSearch = await discoverTopics(root, { query: 'AI最近发展情况', mode: 'recent', ...noIntel });
   assert.equal(noSearch.ok, false);
   assert.match(noSearch.reason, /轻联网未能取得有效搜索结果/);
 
@@ -531,7 +536,7 @@ test('shared pure topic contract/re-export roundtrip and legacy admission remain
   assert.deepEqual(details.question, question().question); assert.equal(details.researchAssessment.status, 'reframe');
   const proposed = '人工维护术语表有什么成本？';
   const brief = topicBrief({ ...question(), researchAssessment: assessment('reframe', { suggestedQuestion: proposed }) });
-  assert.match(brief, /调查建议问题（尚未采用，不替换核心问题）/);
+  assert.match(brief, /调查建议问题（未替换核心问题）：/);
   assert.ok(brief.includes(proposed)); assert.ok(brief.includes(question().coreQuestion));
   const { root } = fixture(t);
   seed(root, [{ id: 'legacy', topic: '旧的无来源手工候选', status: 'candidate' }]);
@@ -547,14 +552,16 @@ test('shared pure topic contract/re-export roundtrip and legacy admission remain
   assert.match(multiPrompt, /并列「或」关系/);
   assert.match(multiPrompt, /严禁把所有候选都硬凑成多个领域的交叉结合题/);
   const recentMultiPrompt = discoveryPrompt({ query: '自然科学、人工智能', count: 3, mode: 'recent' });
-  assert.match(recentMultiPrompt, /分别按不同领域发起独立查询/);
+  assert.match(recentMultiPrompt, /最多发起 1–2 次简洁查询（从以上领域中挑 1–2 个代表领域即可/);
   const slashNotSplit = discoveryPrompt({ query: '为什么A/B测试容易误导', count: 3 });
   assert.doesNotMatch(slashNotSplit, /多领域并列规则/);
   const recentPrompt = discoveryPrompt({ query: 'ChatGPT', mode: 'recent' });
   assert.match(recentPrompt, /锚定本次搜到的具体近期变化或事件/);
   const rPrompt = researchPrompt({ target: question(undefined, { id: 'q' }), date: '2026-11-22' });
   assert.match(rPrompt, /核心结论/); assert.match(rPrompt, /大白话中文提炼/);
-  assert.match(rPrompt, /学科来源策略：LLM\/AI\/技术/);
+  assert.match(rPrompt, /学科来源策略：通用\/商业与公共议题/);
+  const techRPrompt = researchPrompt({ target: question('LLM 注意力机制如何影响长上下文推理', { subject: 'LLM' }) });
+  assert.match(techRPrompt, /学科来源策略：LLM\/AI\/技术/);
   const natRPrompt = researchPrompt({ target: question('CRISPR 基因编辑如何精准切割 DNA', { subject: 'CRISPR 基因编辑' }) });
   assert.match(natRPrompt, /学科来源策略：自然科学/); assert.match(natRPrompt, /Quanta Magazine/);
   const socRPrompt = researchPrompt({ target: question('OECD 成员国收入不平等变化', { subject: '收入不平等' }) });

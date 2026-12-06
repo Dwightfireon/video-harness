@@ -97,7 +97,8 @@ export function attachDiscoveryPanel(root, {
     if (!record || !isCandidate(record.item)) return false;
     if (record.el.classList.contains('is-history') || record.el.classList.contains('topic-suggestion')) return false;
     if (!target || typeof target.closest !== 'function') return false;
-    return !target.closest('button, a, summary, input, select, textarea, label, details, .topic-suggestions, .topic-feedback, .topic-more');
+    const hit = target.closest('button, a, summary, input, select, textarea, label, details, .topic-suggestions, .topic-feedback, .topic-more');
+    return !hit || !record.el.contains(hit);
   }
   function toggleSelect(id, nextChecked, shiftKey = false) {
     if (batchBusy) return;

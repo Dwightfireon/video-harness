@@ -187,7 +187,7 @@ test('accept 保留选题元数据和待核来源，重复接受幂等；移除�
   for (const text of [original.topic, original.coreQuestion, original.why, original.outline, original.difference, original.sources[0]]) {
     assert.ok(brief.includes(text), text);
   }
-  assert.match(brief, /待阅读核对，不代表已核实/);
+  assert.match(brief, /补充来源 URL：/);
   removeItem(root, item.id);
   updateTopicState(root, { action: 'accept', id: original.id });
   assert.equal(readSchedule(root).items.length, 0);

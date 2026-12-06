@@ -18,27 +18,43 @@ const stillArgs = ['--force-color-profile=srgb', '--use-gl=angle', '--use-angle=
   '--enable-gpu-rasterization', '--ignore-gpu-blocklist', '--disable-lcd-text'];
 const browser = await launchBrowser(chromium, { headless: true, args: stillArgs });
 try {
-  const page = await browser.newPage({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 });
-  await page.goto(pathToFileURL(path.join(project, 'scene.html')).href);
-  await page.evaluate(() => document.fonts.ready);
-  await page.waitForTimeout(200);
-  const W = await page.evaluate(() => window.W || 1920);
-  const H = await page.evaluate(() => window.H || 1080);
-  if (W !== 1920 || H !== 1080) await page.setViewportSize({ width: W, height: H });
+  const sceneUrl = pathToFileURL(path.join(project, 'scene.html')).href;
+  const openPage = async (w = 1920, h = 1080) => {
+    const p = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
+    await p.goto(sceneUrl);
+    await p.evaluate(() => document.fonts.ready);
+    await p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    return p;
+  };
+  const firstPage = await openPage();
+  const W = await firstPage.evaluate(() => window.W || 1920);
+  const H = await firstPage.evaluate(() => window.H || 1080);
+  if (W !== 1920 || H !== 1080) await firstPage.setViewportSize({ width: W, height: H });
   const outDir = path.join(project, 'out', 'stills');
   fs.mkdirSync(outDir, { recursive: true });
   const src = fs.readFileSync(path.join(project, 'scene.html'), 'utf8');
   const ranges = [...src.matchAll(/addScene\(\s*([\d.]+)\s*,\s*([\d.]+)/g)].map(m => [+m[1], +m[2]]);
-  for (let i = 0; i < Math.min(count, ranges.length); i++) {
-    const [a, b] = ranges[i];
-    const mid = Math.round(((a + b) / 2) * 10) / 10;
-    await page.evaluate(t => window.renderAt(t), mid);
-    await page.waitForTimeout(40);
-    await page.screenshot({
-      path: path.join(outDir, `s-${String(i + 1).padStart(2, '0')}.jpg`),
-      type: 'jpeg', quality: 88, animations: 'disabled',
-    });
-  }
+  const total = Math.min(count, ranges.length);
+  const workers = Math.max(1, Math.min(4, total));
+  const extraPages = workers > 1
+    ? await Promise.all(Array.from({ length: workers - 1 }, () => openPage(W, H)))
+    : [];
+  const pages = [firstPage, ...extraPages];
+  let next = 0;
+  await Promise.all(pages.map(async pg => {
+    while (true) {
+      const i = next++;
+      if (i >= total) break;
+      const [a, b] = ranges[i];
+      const mid = Math.round(((a + b) / 2) * 10) / 10;
+      await pg.evaluate(t => window.renderAt(t), mid);
+      await pg.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      await pg.screenshot({
+        path: path.join(outDir, `s-${String(i + 1).padStart(2, '0')}.jpg`),
+        type: 'jpeg', quality: 88, animations: 'disabled',
+      });
+    }
+  }));
 } finally {
   await browser.close();
 }
